@@ -60,6 +60,11 @@ export const MenuPanel: React.FC<MenuPanelProps> = ({
       >
         ⚙ Settings & Memory (PRD §9)
       </button>
+
+      <div className="menu-footer-signature">
+        <span>OMI Agent Core</span>
+        <span className="creator-sub">Engineered by Saksham Jha</span>
+      </div>
     </div>
   );
 };

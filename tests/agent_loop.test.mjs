@@ -76,3 +76,11 @@ test('getAvailableTools removes write_memory when tainted', () => {
   const taintedTools = getAvailableTools(true);
   assert.equal(taintedTools.some((t) => t.name === 'write_memory'), false);
 });
+
+// Test 4: Verify creator identity (Saksham Jha) is embedded in agent prompt
+test('agent prompt embeds Saksham Jha as creator and forbids false attribution', async () => {
+  const fs = await import('node:fs');
+  const code = fs.readFileSync(new URL('../src/lib/agent/loop.ts', import.meta.url), 'utf8');
+  assert.match(code, /Saksham Jha/i);
+  assert.match(code, /Your creator and engineer is Saksham Jha/i);
+});

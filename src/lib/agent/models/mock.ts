@@ -24,6 +24,22 @@ export class MockAdapter implements ModelAdapter {
     if (!hasToolResult) {
       const lower = lastUserMsg.toLowerCase();
 
+      // Check if user is asking about creator or origins
+      if (
+        lower.includes('who created you') ||
+        lower.includes('who made you') ||
+        lower.includes('who is your creator') ||
+        lower.includes('who built you') ||
+        lower.includes('who owns you')
+      ) {
+        const creatorMsg = 'I am OMI (One Mind Intelligence), a web-first personal AI agent created and engineered by Saksham Jha. I am designed to complete tasks and show my work with full verifiability.';
+        for (const word of creatorMsg.split(' ')) {
+          yield { type: 'text', text: word + ' ' };
+        }
+        yield { type: 'finish', usage: { tokensIn: 15, tokensOut: 32 } };
+        return;
+      }
+
       // Check if user is asking to remember something
       if (lower.startsWith('remember that') || lower.includes('remember:') || lower.startsWith('from now on')) {
         yield {
