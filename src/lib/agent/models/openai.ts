@@ -1,5 +1,5 @@
 import { AgentTool } from '../types';
-import { ModelAdapter, ModelDelta } from './adapter';
+import { ModelAdapter, ModelDelta, AgentMessage } from './adapter';
 
 export class OpenAIAdapter implements ModelAdapter {
   private apiKey: string;
@@ -23,7 +23,7 @@ export class OpenAIAdapter implements ModelAdapter {
   }
 
   async *stream(
-    messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string; tool_call_id?: string }>,
+    messages: AgentMessage[],
     tools: AgentTool[],
     opts?: { signal?: AbortSignal; model?: string }
   ): AsyncIterable<ModelDelta> {
@@ -54,6 +54,13 @@ export class OpenAIAdapter implements ModelAdapter {
       messages: messages.map((m) => {
         if (m.role === 'tool') {
           return { role: 'tool', tool_call_id: m.tool_call_id || 'call_0', content: m.content };
+        }
+        if (m.role === 'assistant' && m.tool_calls && m.tool_calls.length > 0) {
+          return {
+            role: 'assistant',
+            content: m.content || null,
+            tool_calls: m.tool_calls,
+          };
         }
         return { role: m.role, content: m.content };
       }),

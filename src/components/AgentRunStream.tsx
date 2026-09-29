@@ -24,6 +24,8 @@ interface AgentRunStreamProps {
   citations: Citation[];
   onCancel: () => void;
   onToggleToolExpand: (id: string) => void;
+  isSpeaking?: boolean;
+  onToggleSpeak?: () => void;
 }
 
 export const AgentRunStream: React.FC<AgentRunStreamProps> = ({
@@ -36,6 +38,8 @@ export const AgentRunStream: React.FC<AgentRunStreamProps> = ({
   citations,
   onCancel,
   onToggleToolExpand,
+  isSpeaking = false,
+  onToggleSpeak,
 }) => {
   const [showThinking, setShowThinking] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -210,6 +214,19 @@ export const AgentRunStream: React.FC<AgentRunStreamProps> = ({
           >
             {copied ? '✓ Copied' : '⧉ Copy'}
           </button>
+
+          {onToggleSpeak && (
+            <button
+              type="button"
+              className={`claude-action-icon ${isSpeaking ? 'active' : ''}`}
+              onClick={onToggleSpeak}
+              title={isSpeaking ? 'Stop speech' : 'Read aloud response'}
+              aria-label={isSpeaking ? 'Stop reading' : 'Listen to response'}
+            >
+              {isSpeaking ? '⏹ Stop' : '🔊 Listen'}
+            </button>
+          )}
+
           <span className="claude-time-stat">{elapsedSeconds}s</span>
         </div>
       )}

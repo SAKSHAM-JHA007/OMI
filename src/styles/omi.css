@@ -833,6 +833,12 @@ body {
   transform: scale(0.96);
 }
 
+.claude-action-icon.active {
+  color: #8ec8ff;
+  background: rgba(142, 200, 255, 0.12);
+  border-color: rgba(142, 200, 255, 0.35);
+}
+
 .claude-time-stat {
   font-size: 11px;
   color: #5d6470;

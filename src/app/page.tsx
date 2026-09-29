@@ -7,6 +7,7 @@ import { MenuPanel } from '@/components/MenuPanel';
 import { PasteEmailModal } from '@/components/PasteEmailModal';
 import { SettingsMemoryModal } from '@/components/SettingsMemoryModal';
 import { Citation } from '@/lib/agent/types';
+import { speakText, stopSpeaking } from '@/lib/tts';
 
 interface ToolCallItem {
   id: string;
@@ -23,6 +24,7 @@ export default function HomePage() {
   const [visualState, setVisualState] = useState<AgentVisualState>('idle');
   const [prompt, setPrompt] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
@@ -41,6 +43,7 @@ export default function HomePage() {
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const requestedViaVoiceRef = useRef(false);
 
   // Dynamic greeting based on time of day
   const [greeting, setGreeting] = useState('Good evening.');
@@ -49,6 +52,13 @@ export default function HomePage() {
     if (hour < 12) setGreeting('Good morning.');
     else if (hour < 17) setGreeting('Good afternoon.');
     else setGreeting('Good evening.');
+  }, []);
+
+  // Cleanup speech synthesis on unmount
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
   }, []);
 
   // Timer effect during active runs
@@ -130,7 +140,8 @@ export default function HomePage() {
             setCitations((prev) => [...prev, data.citation]);
             break;
 
-          case 'done':
+          case 'done': {
+            const completedText = data.text || assistantText;
             if (data.text) {
               setAssistantText((prev) => (prev ? prev : data.text));
             }
@@ -138,10 +149,31 @@ export default function HomePage() {
               setCitations(data.citations);
             }
             setIsRunning(false);
-            setVisualState('idle');
             setStatusMessage('Completed');
             es.close();
+
+            // Auto-speak if the prompt was spoken via microphone
+            if (requestedViaVoiceRef.current && completedText) {
+              requestedViaVoiceRef.current = false;
+              speakText(completedText, {
+                onStart: () => {
+                  setIsSpeaking(true);
+                  setVisualState('speaking');
+                },
+                onEnd: () => {
+                  setIsSpeaking(false);
+                  setVisualState('idle');
+                },
+                onError: () => {
+                  setIsSpeaking(false);
+                  setVisualState('idle');
+                },
+              });
+            } else {
+              setVisualState('idle');
+            }
             break;
+          }
 
           case 'error':
             if (data.partialText) {
@@ -185,10 +217,36 @@ export default function HomePage() {
     }
   }, []);
 
+  // Stop speech if speaking
+  const handleToggleSpeak = () => {
+    if (isSpeaking) {
+      stopSpeaking();
+      setIsSpeaking(false);
+      setVisualState('idle');
+    } else if (assistantText) {
+      speakText(assistantText, {
+        onStart: () => {
+          setIsSpeaking(true);
+          setVisualState('speaking');
+        },
+        onEnd: () => {
+          setIsSpeaking(false);
+          setVisualState('idle');
+        },
+        onError: () => {
+          setIsSpeaking(false);
+          setVisualState('idle');
+        },
+      });
+    }
+  };
+
   // Submit prompt
   const handleStartTask = async (messageText: string) => {
     if (!messageText.trim() || isRunning) return;
 
+    stopSpeaking();
+    setIsSpeaking(false);
     setAssistantText('');
     setToolCalls([]);
     setCitations([]);
@@ -234,6 +292,8 @@ export default function HomePage() {
 
   // Cancel run (PRD §5 & §18)
   const handleCancelRun = async () => {
+    stopSpeaking();
+    setIsSpeaking(false);
     if (!currentRunId) return;
     await fetch(`/api/runs/${currentRunId}/cancel`, { method: 'POST' });
     if (eventSourceRef.current) eventSourceRef.current.close();
@@ -251,6 +311,8 @@ export default function HomePage() {
 
   // Push-to-talk (Voice)
   const toggleVoice = () => {
+    stopSpeaking();
+    setIsSpeaking(false);
     if (isListening) return;
 
     const SpeechRecognition =
@@ -271,6 +333,7 @@ export default function HomePage() {
     recognition.onresult = (event: any) => {
       const transcript = event.results[0][0].transcript;
       setPrompt(transcript);
+      requestedViaVoiceRef.current = true;
       handleStartTask(transcript);
     };
 
@@ -300,6 +363,8 @@ export default function HomePage() {
   }, [isListening, isRunning]);
 
   const handleNewConversation = () => {
+    stopSpeaking();
+    setIsSpeaking(false);
     sessionStorage.removeItem('omi_active_run_id');
     sessionStorage.removeItem('omi_active_conv_id');
     setCurrentRunId(null);
@@ -372,6 +437,8 @@ export default function HomePage() {
             citations={citations}
             onCancel={handleCancelRun}
             onToggleToolExpand={handleToggleToolExpand}
+            isSpeaking={isSpeaking}
+            onToggleSpeak={handleToggleSpeak}
           />
         )}
 

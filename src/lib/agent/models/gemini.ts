@@ -1,5 +1,5 @@
 import { AgentTool } from '../types';
-import { ModelAdapter, ModelDelta } from './adapter';
+import { ModelAdapter, ModelDelta, AgentMessage } from './adapter';
 
 export class GeminiAdapter implements ModelAdapter {
   private apiKey: string;
@@ -21,7 +21,7 @@ export class GeminiAdapter implements ModelAdapter {
   }
 
   async *stream(
-    messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string; tool_call_id?: string }>,
+    messages: AgentMessage[],
     tools: AgentTool[],
     opts?: { signal?: AbortSignal; model?: string }
   ): AsyncIterable<ModelDelta> {
@@ -43,7 +43,7 @@ export class GeminiAdapter implements ModelAdapter {
 
   private async *streamFromModel(
     model: string,
-    messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string; tool_call_id?: string }>,
+    messages: AgentMessage[],
     tools: AgentTool[],
     signal?: AbortSignal
   ): AsyncIterable<ModelDelta> {
@@ -57,20 +57,49 @@ export class GeminiAdapter implements ModelAdapter {
       if (msg.role === 'system') {
         systemInstruction = msg.content;
       } else if (msg.role === 'tool') {
+        let parsedResult: any = msg.content;
+        try {
+          parsedResult = JSON.parse(msg.content);
+        } catch {}
         contents.push({
           role: 'user',
           parts: [
             {
               functionResponse: {
                 name: msg.name || 'tool',
-                response: { result: msg.content },
+                response: typeof parsedResult === 'object' && parsedResult !== null
+                  ? parsedResult
+                  : { result: msg.content },
               },
             },
           ],
         });
+      } else if (msg.role === 'assistant') {
+        if (msg.tool_calls && msg.tool_calls.length > 0) {
+          const parts: any[] = [];
+          if (msg.content) parts.push({ text: msg.content });
+          for (const tc of msg.tool_calls) {
+            let parsedArgs = tc.function?.arguments;
+            if (typeof parsedArgs === 'string') {
+              try { parsedArgs = JSON.parse(parsedArgs); } catch {}
+            }
+            parts.push({
+              functionCall: {
+                name: tc.function?.name || tc.name,
+                args: parsedArgs || {},
+              },
+            });
+          }
+          contents.push({ role: 'model', parts });
+        } else {
+          contents.push({
+            role: 'model',
+            parts: [{ text: msg.content || '' }],
+          });
+        }
       } else {
         contents.push({
-          role: msg.role === 'assistant' ? 'model' : 'user',
+          role: 'user',
           parts: [{ text: msg.content }],
         });
       }

@@ -41,6 +41,9 @@ echo.
 :: Pre-warm server and open browser once ready
 start "" cmd /c "ping 127.0.0.1 -n 4 >nul & curl -s http://localhost:3000/api/runs >nul & start http://localhost:3000"
 
+:: Clear stale build cache to prevent Windows/OneDrive readlink EINVAL
+if exist ".next\" rd /s /q ".next\" >nul 2>nul
+
 :: Start Next.js dev server
 call npm.cmd run dev
 

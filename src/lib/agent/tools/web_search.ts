@@ -13,7 +13,8 @@ export const webSearchTool: AgentTool = {
   idempotent: true,
   async execute(args: { query: string }, ctx: ToolExecutionContext): Promise<ToolResult> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
+    const searchTimeout = parseInt(process.env.SEARCH_TIMEOUT_MS || '3000', 10);
+    const timeout = setTimeout(() => controller.abort(), searchTimeout);
 
     try {
       // Use DuckDuckGo HTML endpoint for zero-dependency public search

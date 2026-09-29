@@ -5,9 +5,17 @@ export type ModelDelta =
   | { type: 'tool_call'; id: string; name: string; args: any }
   | { type: 'finish'; usage?: { tokensIn: number; tokensOut: number } };
 
+export interface AgentMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: any[];
+}
+
 export interface ModelAdapter {
   stream(
-    messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string; tool_call_id?: string }>,
+    messages: AgentMessage[],
     tools: AgentTool[],
     opts?: { signal?: AbortSignal; model?: string }
   ): AsyncIterable<ModelDelta>;
