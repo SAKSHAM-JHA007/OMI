@@ -26,8 +26,14 @@ yarn-error.log*
 .env*.local
 .env
 .env.*
+!.env.example
 *.env
+render.env
+secrets/
+*.secret
+*secrets*.json
 *.key
+*.pem
 *.cert
 *.pfx
 credentials*

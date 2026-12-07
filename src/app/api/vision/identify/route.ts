@@ -4,7 +4,6 @@ import {
   formatVisionContextMessage,
   identifyVisionObject,
   parseAndValidateImagePayload,
-  shouldEscalateToVisionSearch,
 } from '@/lib/vision/identify';
 import { loadRenderSecretsIfPresent } from '@/lib/vision/serverSecrets';
 
@@ -42,22 +41,10 @@ export async function POST(req: NextRequest) {
       userQuery,
       query,
       conversationId: existingConvId,
-      localPrediction,
     } = body || {};
 
     const resolvedImage = imageBase64 ?? image;
     const resolvedQuery = userQuery ?? query;
-
-    if (localPrediction && !shouldEscalateToVisionSearch(localPrediction)) {
-      return NextResponse.json(
-        {
-          escalated: false,
-          skipped: true,
-          reason: 'Local SmartCam confidence >= 70%; cloud Vision Search escalation not required.',
-        },
-        { status: 200 }
-      );
-    }
 
     const validation = parseAndValidateImagePayload(resolvedImage, mimeType);
     if (!validation.ok) {
@@ -74,7 +61,6 @@ export async function POST(req: NextRequest) {
     const result = await identifyVisionObject({
       image: validation.image,
       query: typeof resolvedQuery === 'string' ? resolvedQuery : undefined,
-      localPrediction: localPrediction || null,
     });
 
     // Store text-only scan metadata in temporary conversation context so follow-ups retain object awareness.
