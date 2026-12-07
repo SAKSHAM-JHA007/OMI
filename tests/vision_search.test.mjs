@@ -142,12 +142,15 @@ test('identifyVisionObject returns PRD v2.0 schema fields with >= 3 specs and re
     const validated = VisionIdentifyResultSchema.parse(result);
     assert.ok(validated.specifications.length >= 3);
     assert.ok(result.manufacturer_or_origin.length > 0);
+    assert.ok(Array.isArray(result.detected_objects) && result.detected_objects.length >= 1);
     assert.ok(Array.isArray(result.recommended_actions) && result.recommended_actions.length >= 3);
     assert.equal(result.escalated_from_smartcam, true);
     assert.ok(VISION_RESPONSE_SCHEMA.required.includes('manufacturer_or_origin'));
+    assert.ok(VISION_RESPONSE_SCHEMA.required.includes('detected_objects'));
 
     const ctxMsg = formatVisionContextMessage(result);
     assert.match(ctxMsg, /\[VISION_SCAN_CONTEXT\]/);
+    assert.match(ctxMsg, /Detected Objects in Frame:/);
     assert.match(ctxMsg, new RegExp(result.object_name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   } finally {
     if (prevPrimary !== undefined) process.env.PRIMARY_MODEL = prevPrimary;
@@ -201,6 +204,7 @@ test('orchestrator registers trigger_omi_vision_search + rules/PRD docs and keep
   assert.match(registrySrc, /scan_object_with_camera:\s*scanObjectWithCameraTool/);
   assert.match(visionToolSrc, /name:\s*'trigger_omi_vision_search'/);
   assert.match(visionToolSrc, /focus_query/);
+  assert.match(visionToolSrc, /live_narrate/);
   assert.match(loopSrc, /trigger_omi_vision_search/);
   assert.match(loopSrc, /\[VISION_SCAN_CONTEXT\]/);
 

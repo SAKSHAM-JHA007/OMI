@@ -30,7 +30,11 @@ export default function HomePage() {
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
   const [isVisionOpen, setIsVisionOpen] = useState(false);
-  const [visionLaunchOpts, setVisionLaunchOpts] = useState<{ query?: string; autoCapture?: boolean }>({});
+  const [visionLaunchOpts, setVisionLaunchOpts] = useState<{
+    query?: string;
+    autoCapture?: boolean;
+    liveNarrate?: boolean;
+  }>({});
   const [activeVisionContext, setActiveVisionContext] = useState<VisionScanPayload | null>(null);
 
   // Run & Execution state
@@ -140,6 +144,7 @@ export default function HomePage() {
               setVisionLaunchOpts({
                 query: data.data.query || '',
                 autoCapture: Boolean(data.data.autoCapture),
+                liveNarrate: Boolean(data.data.liveNarrate),
               });
               setIsVisionOpen(true);
             }
@@ -402,7 +407,7 @@ export default function HomePage() {
     setIsRunning(false);
   };
 
-  const handleOpenVisionLens = (opts?: { query?: string; autoCapture?: boolean }) => {
+  const handleOpenVisionLens = (opts?: { query?: string; autoCapture?: boolean; liveNarrate?: boolean }) => {
     stopSpeaking();
     setIsSpeaking(false);
     setVisionLaunchOpts(opts || {});
@@ -577,6 +582,7 @@ export default function HomePage() {
         conversationId={conversationId}
         initialQuery={visionLaunchOpts.query}
         autoCapture={visionLaunchOpts.autoCapture}
+        liveNarrate={visionLaunchOpts.liveNarrate}
         onResultIdentified={(scan) => {
           if (scan.conversationId) {
             setConversationId(scan.conversationId);

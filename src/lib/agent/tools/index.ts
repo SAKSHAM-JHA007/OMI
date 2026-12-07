@@ -43,6 +43,7 @@ export const TOOL_JSON_SCHEMAS: Record<string, ToolJsonSchemaSpec> = {
         description: "Specific question or attribute the user wants checked on the object (e.g., 'model number', 'dimensions', 'battery specs').",
       },
       auto_capture: { type: 'boolean', description: 'Auto-capture once camera stream is ready' },
+      live_narrate: { type: 'boolean', description: 'Continuously name and describe each object seen in camera' },
     },
     required: [],
   },
@@ -50,6 +51,7 @@ export const TOOL_JSON_SCHEMAS: Record<string, ToolJsonSchemaSpec> = {
     properties: {
       query: { type: 'string', description: 'Optional question or context about the object being scanned' },
       auto_capture: { type: 'boolean', description: 'Auto-capture once camera stream is ready' },
+      live_narrate: { type: 'boolean', description: 'Continuously name and describe each object seen in camera' },
     },
     required: [],
   },

@@ -1907,6 +1907,63 @@ body {
   border-radius: 8px;
 }
 
+.vision-secondary-btn.live-active {
+  background: rgba(0, 229, 255, 0.16);
+  border-color: rgba(0, 229, 255, 0.55);
+  color: #d9fcff;
+}
+
+.vision-objects-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vision-section-heading {
+  font-size: 11px;
+  font-family: monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: #79dfff;
+}
+
+.vision-objects-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.vision-detected-item {
+  background: rgba(0, 229, 255, 0.04);
+  border: 1px solid rgba(0, 229, 255, 0.16);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vision-detected-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: #ffffff;
+}
+
+.vision-detected-meta {
+  font-size: 11px;
+  color: #84bfd1;
+  white-space: nowrap;
+}
+
+.vision-detected-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b8c6d6;
+}
+
 @media (max-width: 640px) {
   .vision-spec-row {
     grid-template-columns: 1fr;

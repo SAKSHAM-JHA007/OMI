@@ -3,7 +3,8 @@ import { AgentTool, ToolExecutionContext, ToolResult } from '../types';
 
 async function openCameraLens(
   query: string,
-  autoCapture: boolean
+  autoCapture: boolean,
+  liveNarrate = false
 ): Promise<ToolResult> {
   return {
     ok: true,
@@ -12,8 +13,9 @@ async function openCameraLens(
       action: 'OPEN_CAMERA_LENS',
       query: query.trim(),
       autoCapture,
+      liveNarrate,
       instruction:
-        'OMI Vision Lens activated on the client HUD. Point the camera at the object or upload an image to identify its specifications.',
+        'OMI Vision Lens activated on the client HUD. Ask for camera permission if not granted, then identify and describe each object seen in the camera.',
     },
   };
 }
@@ -32,16 +34,20 @@ export const triggerOmiVisionSearchTool: AgentTool = {
       .boolean()
       .optional()
       .describe('Set true to trigger an immediate snapshot once the camera stream is ready'),
+    live_narrate: z
+      .boolean()
+      .optional()
+      .describe('Set true to continuously identify and speak the name and details of each object seen in the camera'),
   }),
   risk: 'read',
   returnsTrust: 'trusted',
   timeoutMs: 3000,
   idempotent: true,
   async execute(
-    args: { focus_query?: string; auto_capture?: boolean },
+    args: { focus_query?: string; auto_capture?: boolean; live_narrate?: boolean },
     _ctx: ToolExecutionContext
   ): Promise<ToolResult> {
-    return openCameraLens(args.focus_query || '', Boolean(args.auto_capture));
+    return openCameraLens(args.focus_query || '', Boolean(args.auto_capture), Boolean(args.live_narrate));
   },
 };
 
@@ -59,15 +65,19 @@ export const scanObjectWithCameraTool: AgentTool = {
       .boolean()
       .optional()
       .describe('Set true to trigger an immediate snapshot once the camera stream is ready'),
+    live_narrate: z
+      .boolean()
+      .optional()
+      .describe('Set true to continuously identify and speak about each object seen in camera'),
   }),
   risk: 'read',
   returnsTrust: 'trusted',
   timeoutMs: 3000,
   idempotent: true,
   async execute(
-    args: { query?: string; auto_capture?: boolean },
+    args: { query?: string; auto_capture?: boolean; live_narrate?: boolean },
     _ctx: ToolExecutionContext
   ): Promise<ToolResult> {
-    return openCameraLens(args.query || '', Boolean(args.auto_capture));
+    return openCameraLens(args.query || '', Boolean(args.auto_capture), Boolean(args.live_narrate));
   },
 };

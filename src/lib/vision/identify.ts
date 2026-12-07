@@ -9,6 +9,13 @@ export interface SpecificationItem {
   value: string;
 }
 
+export interface DetectedObjectItem {
+  name: string;
+  category: string;
+  description: string;
+  confidence: number;
+}
+
 export interface VisionIdentifyResult {
   object_name: string;
   manufacturer_or_origin: string;
@@ -16,6 +23,7 @@ export interface VisionIdentifyResult {
   category: string;
   confidence: number;
   summary: string;
+  detected_objects: DetectedObjectItem[];
   specifications: SpecificationItem[];
   recommended_actions: string[];
   grounded?: boolean;
@@ -39,6 +47,13 @@ export const VisionSpecificationSchema = z.object({
   value: z.string().min(1),
 });
 
+export const DetectedObjectSchema = z.object({
+  name: z.string().min(1),
+  category: z.string().min(1).optional().default('Object'),
+  description: z.string().min(1),
+  confidence: z.number().min(0).max(1).optional().default(0.85),
+});
+
 export const VisionIdentifyResultSchema = z.object({
   object_name: z.string().min(1),
   manufacturer_or_origin: z.string().optional(),
@@ -46,12 +61,13 @@ export const VisionIdentifyResultSchema = z.object({
   category: z.string().min(1),
   confidence: z.number().min(0).max(1).optional().default(0.85),
   summary: z.string().min(1),
+  detected_objects: z.array(DetectedObjectSchema).optional(),
   specifications: z.array(VisionSpecificationSchema).min(1),
   recommended_actions: z.array(z.string().min(1)).optional(),
 });
 
 /**
- * Gemini responseSchema aligned with PRD v1.1 + v2.0.
+ * Gemini responseSchema aligned with PRD v1.1 + v2.0 + multi-object detection.
  */
 export const VISION_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -61,6 +77,19 @@ export const VISION_RESPONSE_SCHEMA = {
     category: { type: 'STRING' },
     confidence: { type: 'NUMBER' },
     summary: { type: 'STRING' },
+    detected_objects: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          name: { type: 'STRING' },
+          category: { type: 'STRING' },
+          description: { type: 'STRING' },
+          confidence: { type: 'NUMBER' },
+        },
+        required: ['name', 'category', 'description', 'confidence'],
+      },
+    },
     specifications: {
       type: 'ARRAY',
       items: {
@@ -77,7 +106,7 @@ export const VISION_RESPONSE_SCHEMA = {
       items: { type: 'STRING' },
     },
   },
-  required: ['object_name', 'manufacturer_or_origin', 'category', 'confidence', 'summary', 'specifications'],
+  required: ['object_name', 'manufacturer_or_origin', 'category', 'confidence', 'summary', 'detected_objects', 'specifications'],
 } as const;
 
 export interface ParsedImagePayload {
@@ -196,15 +225,16 @@ export function shouldEscalateToVisionSearch(prediction?: LocalSmartCamPredictio
 
 function buildVisionPrompt(query?: string, localPrediction?: LocalSmartCamPrediction | null): string {
   const parts = [
-    'You are OMI Vision Search. Analyze the provided image and identify the primary physical object, component, plant, or consumer product with high precision.',
+    'You are OMI Vision Search. Analyze the provided camera frame and identify EVERY distinct visible physical object, component, person/item, plant, or consumer product.',
     'Return strict JSON conforming to the response schema.',
     'Requirements:',
-    '- object_name: exact name and model (if visible or identifiable).',
-    '- manufacturer_or_origin: manufacturer, brand, or botanical/geographical origin.',
-    '- category: concise category (e.g., Microcontroller / IoT Module, Consumer Electronics, Audio Gear, Botanical, Mechanical Part).',
+    '- detected_objects: list each distinct visible object in the frame with its exact name, category, concise 1-sentence description of what it is or looks like, and confidence (0.0 to 1.0).',
+    '- object_name: exact name and model of the primary/foreground object.',
+    '- manufacturer_or_origin: manufacturer, brand, or botanical/geographical origin of the primary object.',
+    '- category: concise category for the primary object.',
     '- confidence: numeric confidence from 0.0 to 1.0.',
-    '- summary: concise 1 to 2 sentence natural spoken summary describing what the object is and its standout specification.',
-    '- specifications: at least 3 to 6 structured key-value technical specifications (label and value, e.g., Processor, Dimensions, Operating Voltage, Interface, Material). Use Google Search grounding when a specific product model or part number is detected to verify accurate specs.',
+    '- summary: concise 1 to 2 sentence natural spoken summary naming what you see in the camera and key details about each main object.',
+    '- specifications: at least 3 to 6 structured key-value technical specifications for the primary object (label and value, e.g., Processor, Dimensions, Operating Voltage, Interface, Material). Use Google Search grounding when a specific product model or part number is detected.',
     '- recommended_actions: 2 to 3 concise actionable next steps (e.g., "Search datasheet", "Draft supplier inquiry email", "Save specs to memory").',
   ];
 
@@ -287,6 +317,17 @@ async function callGeminiVision(
       validated.recommended_actions && validated.recommended_actions.length > 0
         ? validated.recommended_actions
         : DEFAULT_RECOMMENDED_ACTIONS;
+    const detectedObjects =
+      validated.detected_objects && validated.detected_objects.length > 0
+        ? validated.detected_objects
+        : [
+            {
+              name: validated.object_name,
+              category: validated.category,
+              description: validated.summary,
+              confidence: validated.confidence,
+            },
+          ];
     const hasGroundingMetadata = Boolean(
       candidate?.groundingMetadata?.webSearchQueries?.length ||
         candidate?.groundingMetadata?.groundingChunks?.length
@@ -300,6 +341,7 @@ async function callGeminiVision(
         category: validated.category,
         confidence: validated.confidence,
         summary: validated.summary,
+        detected_objects: detectedObjects,
         specifications: validated.specifications,
         recommended_actions: actions,
         grounded: enableGrounding && hasGroundingMetadata,
@@ -330,7 +372,21 @@ function buildMockVisionResult(
       category: 'Botanical Specimen',
       confidence: 0.92,
       summary:
-        'This appears to be a Monstera deliciosa, a tropical broadleaf houseplant recognized by its fenestrated foliage. It thrives in bright indirect light with moderate weekly watering.',
+        'I see a Monstera deliciosa houseplant with split green leaves, likely potted on a desk or tabletop.',
+      detected_objects: [
+        {
+          name: 'Monstera Deliciosa',
+          category: 'Botanical Specimen',
+          description: 'Tropical broadleaf houseplant with fenestrated leaves thriving in indirect light.',
+          confidence: 0.92,
+        },
+        {
+          name: 'Ceramic Planter Pot',
+          category: 'Homeware',
+          description: 'Container holding the soil and root system.',
+          confidence: 0.84,
+        },
+      ],
       specifications: [
         { label: 'Botanical Name', value: 'Monstera deliciosa' },
         { label: 'Light Requirement', value: 'Bright, indirect sunlight' },
@@ -350,7 +406,15 @@ function buildMockVisionResult(
       brand_or_origin: 'SmartCam Escalation · Offline Mock',
       category: 'Hardware Component',
       confidence: 0.89,
-      summary: `Identified ${hint} from the ${Math.round(image.byteLength / 1024)}KB ${image.mimeType === 'image/png' ? 'PNG' : 'JPEG'} frame. Configure GEMINI_API_KEY in .env for live multimodal Gemini Vision and Google Search spec grounding.`,
+      summary: `I see ${hint} in the ${Math.round(image.byteLength / 1024)}KB frame. Configure GEMINI_API_KEY in .env for live multimodal recognition of real objects.`,
+      detected_objects: [
+        {
+          name: hint,
+          category: 'Hardware Component',
+          description: `Escalated from local SmartCam for detailed cloud inspection.`,
+          confidence: 0.89,
+        },
+      ],
       specifications: [
         { label: 'Detected Class', value: hint },
         { label: 'Capture Format', value: `${image.mimeType} (${Math.round(image.byteLength / 1024)} KB)` },
@@ -370,7 +434,21 @@ function buildMockVisionResult(
     category: 'Microcontroller / IoT Module',
     confidence: 0.94,
     summary:
-      'This is an Espressif ESP32-S3 dual-core Wi-Fi and Bluetooth 5 LE development board with USB-C OTG support. Configure GEMINI_API_KEY in your environment for live camera identification of real-world objects.',
+      'I see an Espressif ESP32-S3 dual-core Wi-Fi and Bluetooth 5 LE development board with a USB-C cable nearby. Configure GEMINI_API_KEY in your environment to identify real objects live from your camera.',
+    detected_objects: [
+      {
+        name: 'ESP32-S3 DevKitC-1 Microcontroller',
+        category: 'Microcontroller / IoT Module',
+        description: 'Dual-core Xtensa LX7 Wi-Fi/BLE development board with 45 GPIO pins.',
+        confidence: 0.94,
+      },
+      {
+        name: 'USB-C Data/Power Cable',
+        category: 'Accessory',
+        description: 'Provides 5V power and serial flashing connection to the board.',
+        confidence: 0.88,
+      },
+    ],
     specifications: [
       { label: 'MCU Architecture', value: 'Dual-Core Xtensa LX7 @ 240 MHz' },
       { label: 'Wireless Connectivity', value: '2.4 GHz Wi-Fi (802.11 b/g/n) + BLE 5.0' },
@@ -453,12 +531,15 @@ export async function identifyVisionObject(params: {
  */
 export function formatVisionContextMessage(result: VisionIdentifyResult): string {
   const specsText = result.specifications.map((s) => `- ${s.label}: ${s.value}`).join('\n');
+  const objectsText = (result.detected_objects || [])
+    .map((o) => `- ${o.name} (${o.category}): ${o.description}`)
+    .join('\n');
   return `[VISION_SCAN_CONTEXT]
 Object: ${result.object_name}
 Manufacturer/Origin: ${result.manufacturer_or_origin || result.brand_or_origin}
 Category: ${result.category}
 Confidence: ${Math.round((result.confidence ?? 0) * 100)}%
 Summary: ${result.summary}
-Specifications:
+${objectsText ? `Detected Objects in Frame:\n${objectsText}\n` : ''}Specifications:
 ${specsText}`;
 }

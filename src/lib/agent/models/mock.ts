@@ -40,25 +40,37 @@ export class MockAdapter implements ModelAdapter {
         return;
       }
 
-      // Check if user is asking to scan/identify an object via camera
+      // Check if user is asking to scan/identify objects via camera or turn on camera
       if (
         lower.includes('what am i looking at') ||
         lower.includes('what is this') ||
+        lower.includes('what do you see') ||
+        lower.includes('what you see') ||
+        lower.includes('tell me what') ||
         lower.includes('what are its specs') ||
         lower.includes('scan this') ||
         lower.includes('scan object') ||
         lower.includes('open camera') ||
+        lower.includes('turn on camera') ||
+        lower.includes('use camera') ||
+        lower.includes('camera permission') ||
         lower.includes('open vision') ||
         lower.includes('vision lens') ||
         lower.includes('identify this')
       ) {
+        const wantsLive =
+          lower.includes('each object') ||
+          lower.includes('what do you see') ||
+          lower.includes('what you see') ||
+          lower.includes('camera');
         yield {
           type: 'tool_call',
           id: `call_${Date.now()}`,
           name: 'trigger_omi_vision_search',
           args: {
             focus_query: lastUserMsg,
-            auto_capture: lower.includes('what am i looking at') || lower.includes('identify this') || lower.includes('what is this'),
+            auto_capture: true,
+            live_narrate: wantsLive,
           },
         };
         return;
@@ -126,7 +138,7 @@ export class MockAdapter implements ModelAdapter {
     );
     if (visionToolResult) {
       const cameraReply =
-        'OMI Vision Lens is now open. Point your camera at the object or upload an image to inspect its name and technical specifications.';
+        'OMI Vision Lens is active. Please grant camera permission if prompted, and I will tell you the name and details of each object I see.';
       for (const word of cameraReply.split(' ')) {
         if (opts?.signal?.aborted) return;
         yield { type: 'text', text: word + ' ' };

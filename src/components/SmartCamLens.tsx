@@ -21,6 +21,7 @@ interface SmartCamLensProps {
   conversationId: string;
   initialQuery?: string;
   autoCapture?: boolean;
+  liveNarrate?: boolean;
   onResultIdentified: (result: VisionScanPayload) => void;
   onAskFollowUp: (result: VisionScanPayload) => void;
   onTriggerActionPrompt?: (promptText: string, scan?: VisionScanPayload) => void;
@@ -29,6 +30,15 @@ interface SmartCamLensProps {
 
 const MAX_CLIENT_BYTES = 3.8 * 1024 * 1024;
 const ACTION_COOLDOWN_MS = 6000;
+const SCENE_CHANGE_THRESHOLD = 0.94;
+
+function cosineDot(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum += a[i] * b[i];
+  return sum;
+}
 
 export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   isOpen,
@@ -36,6 +46,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   conversationId,
   initialQuery = '',
   autoCapture = false,
+  liveNarrate = false,
   onResultIdentified,
   onAskFollowUp,
   onTriggerActionPrompt,
@@ -47,15 +58,23 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   const autoCapturedRef = useRef(false);
   const classifierRef = useRef<SmartCamEdgeClassifier>(new SmartCamEdgeClassifier());
   const liveLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const narratorLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastActionTriggerRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const lastSceneDescRef = useRef<number[] | null>(null);
+  const lastSpokenObjectsKeyRef = useRef<string>('');
   const isEscalatingRef = useRef(false);
+  const isAnalyzingRef = useRef(false);
 
   const [mode, setMode] = useState<'vision' | 'smartcam'>('vision');
+  const [permissionState, setPermissionState] = useState<
+    'checking' | 'prompt' | 'granted' | 'denied' | 'unsupported'
+  >('checking');
   const [cameraStatus, setCameraStatus] = useState<'initializing' | 'ready' | 'unavailable'>('initializing');
   const [cameraError, setCameraError] = useState('');
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isLiveNarrating, setIsLiveNarrating] = useState(liveNarrate);
   const [analyzeError, setAnalyzeError] = useState('');
   const [result, setResult] = useState<VisionScanPayload | null>(null);
   const [copiedSpecs, setCopiedSpecs] = useState(false);
@@ -83,8 +102,16 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     setIsLiveTesting(false);
   }, []);
 
+  const stopNarratorLoop = useCallback(() => {
+    if (narratorLoopRef.current) {
+      clearInterval(narratorLoopRef.current);
+      narratorLoopRef.current = null;
+    }
+  }, []);
+
   const stopCameraStream = useCallback(() => {
     stopLiveLoop();
+    stopNarratorLoop();
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -92,7 +119,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-  }, [stopLiveLoop]);
+  }, [stopLiveLoop, stopNarratorLoop]);
 
   const startCameraStream = useCallback(async () => {
     stopCameraStream();
@@ -100,56 +127,107 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     setCameraError('');
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setPermissionState('unsupported');
       setCameraStatus('unavailable');
       setCameraError('Camera API unavailable in this browser. Upload a JPEG or PNG image instead.');
       return;
     }
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+      } catch (constraintErr: any) {
+        if (constraintErr?.name === 'OverconstrainedError' || constraintErr?.name === 'NotFoundError') {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } else {
+          throw constraintErr;
+        }
+      }
+
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
+      setPermissionState('granted');
       setCameraStatus('ready');
     } catch (err: any) {
       setCameraStatus('unavailable');
       const name = err?.name || '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setCameraError('Camera permission denied. You can upload an image below to scan instead.');
+        setPermissionState('denied');
+        setCameraError(
+          'Camera permission denied. Allow camera access in your browser site settings and click Retry, or upload an image below.'
+        );
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setPermissionState('unsupported');
         setCameraError('No camera detected on this device. Upload a JPEG or PNG image below.');
       } else {
-        setCameraError('Unable to access camera. Use image upload below to run Vision Search.');
+        setPermissionState('prompt');
+        setCameraError('Click "Grant Camera Permission" below to allow OMI to see through your camera.');
       }
     }
   }, [stopCameraStream]);
 
+  // Monitor browser camera permission state & auto-request on open
   useEffect(() => {
-    if (isOpen) {
-      setQuery(initialQuery);
-      setResult(null);
-      setCapturedPreview(null);
-      setAnalyzeError('');
-      setSavedMemory('idle');
-      setSaveErrorMsg('');
-      setCopiedSpecs(false);
-      autoCapturedRef.current = false;
-      isEscalatingRef.current = false;
-      startCameraStream();
-    } else {
+    if (!isOpen) {
       stopCameraStream();
       stopSpeaking();
       setIsSpeakingLocal(false);
       onSpeechStateChange?.(false);
+      return;
     }
+
+    setQuery(initialQuery);
+    setResult(null);
+    setCapturedPreview(null);
+    setAnalyzeError('');
+    setSavedMemory('idle');
+    setSaveErrorMsg('');
+    setCopiedSpecs(false);
+    setIsLiveNarrating(liveNarrate);
+    autoCapturedRef.current = false;
+    isEscalatingRef.current = false;
+    lastSceneDescRef.current = null;
+    lastSpokenObjectsKeyRef.current = '';
+
+    let permStatusObj: PermissionStatus | null = null;
+    let cancelled = false;
+
+    const initPermissionAndCamera = async () => {
+      if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+        try {
+          permStatusObj = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          if (cancelled) return;
+          setPermissionState(permStatusObj.state);
+          permStatusObj.onchange = () => {
+            if (!permStatusObj || cancelled) return;
+            setPermissionState(permStatusObj.state);
+            if (permStatusObj.state === 'granted') {
+              startCameraStream();
+            }
+          };
+        } catch {
+          // Permissions API for 'camera' not supported in this browser; proceed directly to getUserMedia
+        }
+      }
+      if (!cancelled) {
+        startCameraStream();
+      }
+    };
+
+    initPermissionAndCamera();
+
     return () => {
+      cancelled = true;
+      if (permStatusObj) permStatusObj.onchange = null;
       stopCameraStream();
     };
-  }, [isOpen, initialQuery, startCameraStream, stopCameraStream, onSpeechStateChange]);
+  }, [isOpen, initialQuery, liveNarrate, startCameraStream, stopCameraStream, onSpeechStateChange]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -218,18 +296,29 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   }, []);
 
   const analyzeImageDataUrl = useCallback(
-    async (dataUrl: string, localPredictionOverride?: { label?: string; confidence?: number }) => {
-      setCapturedPreview(dataUrl);
+    async (
+      dataUrl: string,
+      opts?: { localPredictionOverride?: { label?: string; confidence?: number }; keepStreamAlive?: boolean }
+    ) => {
+      if (isAnalyzingRef.current) return;
+      isAnalyzingRef.current = true;
+
+      if (!opts?.keepStreamAlive) {
+        setCapturedPreview(dataUrl);
+        stopCameraStream();
+      }
+
       setIsAnalyzing(true);
       setAnalyzeError('');
-      setResult(null);
+      if (!opts?.keepStreamAlive) {
+        setResult(null);
+      }
       setSavedMemory('idle');
       setCopiedSpecs(false);
-      stopCameraStream();
 
       try {
         const localPrediction =
-          localPredictionOverride ??
+          opts?.localPredictionOverride ??
           (simulateSmartCamEscalation ? { label: 'Unknown Object', confidence: 0.42 } : undefined);
 
         const res = await fetch('/api/vision/identify', {
@@ -237,7 +326,11 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             imageBase64: dataUrl,
-            userQuery: query.trim() || undefined,
+            userQuery:
+              query.trim() ||
+              (opts?.keepStreamAlive
+                ? 'Name and briefly describe every object currently visible in the camera frame.'
+                : undefined),
             conversationId: conversationId || undefined,
             localPrediction,
           }),
@@ -254,10 +347,24 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
         };
         setResult(scanPayload);
         onResultIdentified(scanPayload);
-        speakSummary(scanPayload.summary);
+
+        const spokenKey = (scanPayload.detected_objects || [])
+          .map((o) => o.name.toLowerCase())
+          .sort()
+          .join('|') || scanPayload.object_name.toLowerCase();
+
+        if (!opts?.keepStreamAlive || spokenKey !== lastSpokenObjectsKeyRef.current) {
+          lastSpokenObjectsKeyRef.current = spokenKey;
+          const objectNames = (scanPayload.detected_objects || []).map((o) => o.name).join(', ');
+          const speechText =
+            scanPayload.summary ||
+            (objectNames ? `I see ${objectNames}.` : `I see ${scanPayload.object_name}.`);
+          speakSummary(speechText);
+        }
       } catch (err: any) {
         setAnalyzeError(err?.message || 'Failed to identify object.');
       } finally {
+        isAnalyzingRef.current = false;
         setIsAnalyzing(false);
       }
     },
@@ -265,14 +372,60 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   );
 
   const handleCaptureFrame = useCallback(() => {
-    if (isAnalyzing) return;
+    if (isAnalyzingRef.current) return;
     const snap = captureVideoSnapshot(1024);
     if (!snap) return;
-    analyzeImageDataUrl(snap.dataUrl);
-  }, [isAnalyzing, captureVideoSnapshot, analyzeImageDataUrl]);
+    lastSceneDescRef.current = snap.descriptor;
+    analyzeImageDataUrl(snap.dataUrl, { keepStreamAlive: isLiveNarrating });
+  }, [captureVideoSnapshot, analyzeImageDataUrl, isLiveNarrating]);
+
+  // Live Narrator loop: watches camera & describes each newly seen object automatically
+  useEffect(() => {
+    stopNarratorLoop();
+    if (!isOpen || mode !== 'vision' || !isLiveNarrating || cameraStatus !== 'ready' || capturedPreview) {
+      return;
+    }
+
+    const runLiveCheck = () => {
+      if (isAnalyzingRef.current) return;
+      const snap = captureVideoSnapshot(1024);
+      if (!snap || snap.descriptor.length === 0) return;
+
+      const prevDesc = lastSceneDescRef.current;
+      const similarity = prevDesc ? cosineDot(prevDesc, snap.descriptor) : 0;
+      if (!prevDesc || similarity < SCENE_CHANGE_THRESHOLD) {
+        lastSceneDescRef.current = snap.descriptor;
+        analyzeImageDataUrl(snap.dataUrl, { keepStreamAlive: true });
+      }
+    };
+
+    const initialTimer = setTimeout(runLiveCheck, 600);
+    narratorLoopRef.current = setInterval(runLiveCheck, 2500);
+
+    return () => {
+      clearTimeout(initialTimer);
+      stopNarratorLoop();
+    };
+  }, [
+    isOpen,
+    mode,
+    isLiveNarrating,
+    cameraStatus,
+    capturedPreview,
+    captureVideoSnapshot,
+    analyzeImageDataUrl,
+    stopNarratorLoop,
+  ]);
 
   const handleVideoLoadedData = () => {
-    if (autoCapture && !autoCapturedRef.current && !capturedPreview && !isAnalyzing && mode === 'vision') {
+    if (
+      autoCapture &&
+      !isLiveNarrating &&
+      !autoCapturedRef.current &&
+      !capturedPreview &&
+      !isAnalyzingRef.current &&
+      mode === 'vision'
+    ) {
       autoCapturedRef.current = true;
       setTimeout(() => {
         handleCaptureFrame();
@@ -324,6 +477,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
 
     try {
       const dataUrl = await compressImageFileToDataUrl(file);
+      setIsLiveNarrating(false);
       await analyzeImageDataUrl(dataUrl);
     } catch (err: any) {
       setAnalyzeError(err?.message || 'Unable to process image.');
@@ -333,10 +487,14 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   const handleCopySpecs = async () => {
     if (!result) return;
     const origin = result.manufacturer_or_origin || result.brand_or_origin;
+    const objectsLines = (result.detected_objects || []).map(
+      (o) => `• ${o.name} [${o.category}] (${Math.round((o.confidence ?? 0) * 100)}%): ${o.description}`
+    );
     const lines = [
       `${result.object_name} (${origin})`,
       `Category: ${result.category} | Confidence: ${Math.round((result.confidence ?? 0) * 100)}%`,
       result.summary,
+      ...(objectsLines.length ? ['', 'Objects in View:', ...objectsLines] : []),
       '',
       ...result.specifications.map((s) => `${s.label}: ${s.value}`),
     ];
@@ -380,7 +538,10 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     stopSpeaking();
     onSpeechStateChange?.(false);
     if (onTriggerActionPrompt) {
-      onTriggerActionPrompt(`${actionLabel} for ${result.object_name} (${result.manufacturer_or_origin || result.brand_or_origin})`, result);
+      onTriggerActionPrompt(
+        `${actionLabel} for ${result.object_name} (${result.manufacturer_or_origin || result.brand_or_origin})`,
+        result
+      );
     } else {
       onAskFollowUp(result);
     }
@@ -395,6 +556,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     setAnalyzeError('');
     setSavedMemory('idle');
     isEscalatingRef.current = false;
+    lastSceneDescRef.current = null;
     startCameraStream();
   };
 
@@ -437,7 +599,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     try {
       const stats = classifierRef.current.train();
       setIsTrained(true);
-      setTrainStatus(`Trained ${stats.classCount} class${stats.classCount === 1 ? '' : 'es'} · ${stats.sampleCount} samples`);
+      setTrainStatus(
+        `Trained ${stats.classCount} class${stats.classCount === 1 ? '' : 'es'} · ${stats.sampleCount} samples`
+      );
       setAnalyzeError('');
     } catch (err: any) {
       setAnalyzeError(err?.message || 'Collect at least one sample before training.');
@@ -471,7 +635,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           `Confidence ${Math.round(pred.confidence * 100)}% (<70%) — Escalating "${pred.label}" to Gemini Vision Search...`
         );
         setMode('vision');
-        analyzeImageDataUrl(snap.dataUrl, { label: pred.label, confidence: pred.confidence });
+        analyzeImageDataUrl(snap.dataUrl, {
+          localPredictionOverride: { label: pred.label, confidence: pred.confidence },
+        });
         return;
       }
 
@@ -516,7 +682,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
             <span className="vision-hud-dot" />
             <div>
               <h2>OMI Vision Lens</h2>
-              <p className="vision-hud-subtitle">Object &amp; Spec Search · Teachable SmartCam Edge</p>
+              <p className="vision-hud-subtitle">
+                Camera Permission: <strong style={{ color: '#9af1ff' }}>{permissionState.toUpperCase()}</strong> · Live Multi-Object &amp; Spec Search
+              </p>
             </div>
           </div>
 
@@ -540,6 +708,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
                 aria-selected={mode === 'smartcam'}
                 className={`vision-mode-tab ${mode === 'smartcam' ? 'active' : ''}`}
                 onClick={() => {
+                  setIsLiveNarrating(false);
                   setCapturedPreview(null);
                   setResult(null);
                   setMode('smartcam');
@@ -564,7 +733,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           <span className="vision-bracket br" aria-hidden="true" />
           <span className="vision-reticle" aria-hidden="true" />
 
-          {(isAnalyzing || isLiveTesting) && <div className="vision-scan-beam" aria-hidden="true" />}
+          {(isAnalyzing || isLiveTesting || isLiveNarrating) && cameraStatus === 'ready' && (
+            <div className="vision-scan-beam" aria-hidden="true" />
+          )}
 
           {capturedPreview && mode === 'vision' ? (
             <img src={capturedPreview} alt="Captured object frame" className="vision-media" />
@@ -580,23 +751,42 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           ) : (
             <div className="vision-fallback-box">
               <div className="vision-fallback-icon">◎</div>
-              <p>{cameraError || 'Camera unavailable'}</p>
-              <button
-                type="button"
-                className="vision-upload-btn"
-                onClick={() => fileInputRef.current?.click()}
-              >
-                Upload JPEG / PNG Frame
-              </button>
+              <p>{cameraError || 'OMI needs camera permission to see objects around you.'}</p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'center' }}>
+                {permissionState !== 'unsupported' && (
+                  <button
+                    type="button"
+                    className="vision-capture-btn"
+                    onClick={startCameraStream}
+                  >
+                    {permissionState === 'denied' ? '↺ Retry Camera Permission' : '◎ Grant Camera Permission'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="vision-upload-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Upload JPEG / PNG Frame
+                </button>
+              </div>
             </div>
           )}
 
           {cameraStatus === 'initializing' && !capturedPreview && (
-            <div className="vision-status-pill">Initializing camera lens...</div>
+            <div className="vision-status-pill">
+              Requesting camera permission... please click Allow if prompted
+            </div>
           )}
 
           {isAnalyzing && (
-            <div className="vision-status-pill scanning">Analyzing visual specifications...</div>
+            <div className="vision-status-pill scanning">Identifying objects in camera...</div>
+          )}
+
+          {mode === 'vision' && isLiveNarrating && !isAnalyzing && cameraStatus === 'ready' && (
+            <div className="vision-status-pill scanning">
+              Live Narrator active · Watching for objects
+            </div>
           )}
 
           {mode === 'smartcam' && isLiveTesting && livePrediction && (
@@ -620,12 +810,26 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
             <input
               type="text"
               className="vision-query-input"
-              placeholder="Optional focus query (e.g. Give me its electrical specs)"
+              placeholder="Optional focus query (e.g. Name every object or check specs)"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               disabled={isAnalyzing}
               aria-label="Optional object context query"
             />
+
+            {cameraStatus === 'ready' && !capturedPreview && (
+              <button
+                type="button"
+                className={`vision-secondary-btn ${isLiveNarrating ? 'live-active' : ''}`}
+                onClick={() => {
+                  lastSceneDescRef.current = null;
+                  setIsLiveNarrating((v) => !v);
+                }}
+                title="Continuously tell the name and details of each object seen in camera"
+              >
+                {isLiveNarrating ? '◉ Live Narrator: ON' : '○ Live Narrator'}
+              </button>
+            )}
 
             <label className="vision-smartcam-toggle" title="Simulate SmartCam <70% confidence escalation">
               <input
@@ -643,7 +847,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
                 onClick={handleCaptureFrame}
                 disabled={isAnalyzing}
               >
-                ◎ Scan Object &amp; Specs
+                ◎ Scan Objects &amp; Specs
               </button>
             )}
 
@@ -658,7 +862,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
 
             {capturedPreview && !isAnalyzing && (
               <button type="button" className="vision-secondary-btn" onClick={handleRescan}>
-                ↺ Rescan
+                ↺ Rescan Live
               </button>
             )}
           </div>
@@ -798,7 +1002,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           </div>
         )}
 
-        {/* Spec Overlay Card */}
+        {/* Spec & Multi-Object Overlay Card */}
         {result && mode === 'vision' && (
           <section className="vision-spec-card" aria-label="Object Specifications">
             <div className="vision-spec-top">
@@ -837,6 +1041,28 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
             </div>
 
             <p className="vision-summary">{result.summary}</p>
+
+            {/* Objects Visible in Camera */}
+            {result.detected_objects && result.detected_objects.length > 0 && (
+              <div className="vision-objects-section">
+                <div className="vision-section-heading">
+                  Objects Detected in Camera ({result.detected_objects.length})
+                </div>
+                <div className="vision-objects-list">
+                  {result.detected_objects.map((obj, idx) => (
+                    <div key={`${obj.name}-${idx}`} className="vision-detected-item">
+                      <div className="vision-detected-head">
+                        <strong>{obj.name}</strong>
+                        <span className="vision-detected-meta">
+                          {obj.category} · {Math.round((obj.confidence ?? 0.85) * 100)}%
+                        </span>
+                      </div>
+                      <p className="vision-detected-desc">{obj.description}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Structured Specifications Table */}
             <div className="vision-spec-table" role="table" aria-label="Technical specifications">
