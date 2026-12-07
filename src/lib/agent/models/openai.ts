@@ -1,4 +1,5 @@
 import { AgentTool } from '../types';
+import { TOOL_JSON_SCHEMAS } from '../tools';
 import { ModelAdapter, ModelDelta, AgentMessage } from './adapter';
 
 export class OpenAIAdapter implements ModelAdapter {
@@ -30,24 +31,21 @@ export class OpenAIAdapter implements ModelAdapter {
     const model = opts?.model || this.modelName;
 
     // Convert tools to OpenAI format
-    const openAiTools = tools.map((t) => ({
-      type: 'function',
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: {
-          type: 'object',
-          properties: t.name === 'web_search'
-            ? { query: { type: 'string', description: 'Search keywords' } }
-            : t.name === 'fetch_page'
-            ? { url: { type: 'string', description: 'Web page URL' } }
-            : t.name === 'write_memory'
-            ? { fact: { type: 'string', description: 'Fact to remember' } }
-            : {},
-          required: t.name === 'web_search' ? ['query'] : t.name === 'fetch_page' ? ['url'] : t.name === 'write_memory' ? ['fact'] : [],
+    const openAiTools = tools.map((t) => {
+      const spec = TOOL_JSON_SCHEMAS[t.name] || { properties: {}, required: [] };
+      return {
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: {
+            type: 'object',
+            properties: spec.properties,
+            required: spec.required,
+          },
         },
-      },
-    }));
+      };
+    });
 
     const payload: any = {
       model,

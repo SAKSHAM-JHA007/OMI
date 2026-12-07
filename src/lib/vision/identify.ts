@@ -1,0 +1,431 @@
+import { z } from 'zod';
+
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024; // 4MB per PRD §3.B
+export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png'] as const;
+export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
+
+export interface SpecificationItem {
+  label: string;
+  value: string;
+}
+
+export interface VisionIdentifyResult {
+  object_name: string;
+  brand_or_origin: string;
+  category: string;
+  confidence: number;
+  summary: string;
+  specifications: SpecificationItem[];
+  grounded?: boolean;
+  escalated_from_smartcam?: boolean;
+  model?: string;
+}
+
+export interface LocalSmartCamPrediction {
+  label?: string;
+  confidence?: number;
+}
+
+export const VisionSpecificationSchema = z.object({
+  label: z.string().min(1),
+  value: z.string().min(1),
+});
+
+export const VisionIdentifyResultSchema = z.object({
+  object_name: z.string().min(1),
+  brand_or_origin: z.string().optional().default('Unknown'),
+  category: z.string().min(1),
+  confidence: z.number().min(0).max(1).optional().default(0.85),
+  summary: z.string().min(1),
+  specifications: z.array(VisionSpecificationSchema).min(1),
+});
+
+/**
+ * Exact Gemini responseSchema required by PRD §3.B.
+ */
+export const VISION_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    object_name: { type: 'STRING' },
+    brand_or_origin: { type: 'STRING' },
+    category: { type: 'STRING' },
+    confidence: { type: 'NUMBER' },
+    summary: { type: 'STRING' },
+    specifications: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          label: { type: 'STRING' },
+          value: { type: 'STRING' },
+        },
+        required: ['label', 'value'],
+      },
+    },
+  },
+  required: ['object_name', 'category', 'summary', 'specifications'],
+} as const;
+
+export interface ParsedImagePayload {
+  mimeType: AllowedImageMimeType;
+  base64Data: string;
+  byteLength: number;
+}
+
+/**
+ * Validates a base64 JPEG/PNG payload (either data URL or raw base64) and enforces the 4MB limit.
+ * Image bytes are handled strictly in memory and never persisted.
+ */
+export function parseAndValidateImagePayload(
+  imageInput: string,
+  declaredMimeType?: string
+): { ok: true; image: ParsedImagePayload } | { ok: false; status: number; error: string } {
+  if (!imageInput || typeof imageInput !== 'string') {
+    return { ok: false, status: 400, error: 'Image payload is required.' };
+  }
+
+  let mimeType: string | undefined = declaredMimeType?.toLowerCase().trim();
+  let rawBase64 = imageInput.trim();
+
+  const dataUrlMatch = rawBase64.match(/^data:([^;]+);base64,([\s\S]+)$/i);
+  if (dataUrlMatch) {
+    mimeType = dataUrlMatch[1].toLowerCase().trim();
+    rawBase64 = dataUrlMatch[2].replace(/\s+/g, '');
+  } else {
+    rawBase64 = rawBase64.replace(/\s+/g, '');
+  }
+
+  if (mimeType === 'image/jpg') {
+    mimeType = 'image/jpeg';
+  }
+
+  if (!rawBase64 || !/^[A-Za-z0-9+/=]+$/.test(rawBase64)) {
+    return { ok: false, status: 400, error: 'Invalid base64 image encoding.' };
+  }
+
+  // Fast pre-check before decoding full buffer to avoid excessive memory allocation
+  const estimatedBytes = Math.floor((rawBase64.length * 3) / 4);
+  if (estimatedBytes > MAX_IMAGE_BYTES + 1024) {
+    return { ok: false, status: 413, error: 'Image exceeds maximum allowed size of 4MB.' };
+  }
+
+  const buffer = Buffer.from(rawBase64, 'base64');
+  if (buffer.byteLength === 0) {
+    return { ok: false, status: 400, error: 'Empty image payload.' };
+  }
+  if (buffer.byteLength > MAX_IMAGE_BYTES) {
+    return { ok: false, status: 413, error: 'Image exceeds maximum allowed size of 4MB.' };
+  }
+
+  const detectedMime = detectImageMimeFromMagicBytes(buffer);
+  const resolvedMime = detectedMime || (mimeType as AllowedImageMimeType | undefined);
+
+  if (!resolvedMime || !ALLOWED_IMAGE_MIME_TYPES.includes(resolvedMime)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Unsupported image format. Only JPEG and PNG payloads are accepted.',
+    };
+  }
+
+  if (mimeType && detectedMime && mimeType !== detectedMime) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Image MIME type does not match actual JPEG/PNG file header.',
+    };
+  }
+
+  return {
+    ok: true,
+    image: {
+      mimeType: resolvedMime,
+      base64Data: rawBase64,
+      byteLength: buffer.byteLength,
+    },
+  };
+}
+
+function detectImageMimeFromMagicBytes(buf: Buffer): AllowedImageMimeType | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  return null;
+}
+
+/**
+ * SmartCam Escalation rule (PRD §2.4):
+ * Escalate to Vision Search if local SmartCam class is unknown or confidence < 70%.
+ */
+export function shouldEscalateToVisionSearch(prediction?: LocalSmartCamPrediction | null): boolean {
+  if (!prediction) return true;
+  const label = (prediction.label || '').trim().toLowerCase();
+  if (!label || label === 'unknown' || label === 'unclassified') {
+    return true;
+  }
+  const conf = typeof prediction.confidence === 'number' ? prediction.confidence : 0;
+  return conf < 0.7;
+}
+
+function buildVisionPrompt(query?: string, localPrediction?: LocalSmartCamPrediction | null): string {
+  const parts = [
+    'You are OMI Vision Search. Analyze the provided image and identify the primary physical object, component, plant, or consumer product with high precision.',
+    'Return strict JSON conforming to the response schema.',
+    'Requirements:',
+    '- object_name: exact name and model (if visible or identifiable).',
+    '- brand_or_origin: manufacturer, brand, or botanical/geographical origin.',
+    '- category: concise category (e.g., Microcontroller, Consumer Electronics, Audio Gear, Botanical, Mechanical Part).',
+    '- confidence: numeric confidence from 0.0 to 1.0.',
+    '- summary: concise 1 to 2 sentence natural spoken summary describing what the object is and its standout specification.',
+    '- specifications: at least 3 to 6 structured key-value technical specifications (label and value, e.g., Model, Dimensions, Power Rating, Interface, Material, Manufacturer). Use Google Search grounding when a specific product model or part number is detected to verify accurate specs.',
+  ];
+
+  if (localPrediction?.label) {
+    const pct = Math.round((localPrediction.confidence ?? 0) * 100);
+    parts.push(
+      `Local SmartCam hint (low confidence ${pct}%): "${localPrediction.label}". Verify or correct this classification.`
+    );
+  }
+
+  if (query && query.trim()) {
+    parts.push(`User context/question: "${query.trim().slice(0, 500)}"`);
+  }
+
+  return parts.join('\n');
+}
+
+async function callGeminiVision(
+  model: string,
+  apiKey: string,
+  image: ParsedImagePayload,
+  promptText: string,
+  enableGrounding: boolean
+): Promise<{ result: VisionIdentifyResult; grounded: boolean }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${apiKey}`;
+
+  const payload: any = {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: image.mimeType,
+              data: image.base64Data,
+            },
+          },
+          { text: promptText },
+        ],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: VISION_RESPONSE_SCHEMA,
+      temperature: 0.2,
+    },
+  };
+
+  if (enableGrounding) {
+    payload.tools = [{ google_search: {} }];
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new Error(`Gemini Vision API ${res.status}: ${errBody}`);
+    }
+
+    const data = await res.json();
+    const candidate = data.candidates?.[0];
+    const textPart = candidate?.content?.parts?.find((p: any) => typeof p.text === 'string')?.text;
+    if (!textPart) {
+      throw new Error('Gemini returned empty vision payload.');
+    }
+
+    const parsedJson = JSON.parse(textPart);
+    const validated = VisionIdentifyResultSchema.parse(parsedJson);
+    const hasGroundingMetadata = Boolean(
+      candidate?.groundingMetadata?.webSearchQueries?.length ||
+        candidate?.groundingMetadata?.groundingChunks?.length
+    );
+
+    return {
+      result: {
+        ...validated,
+        grounded: enableGrounding && hasGroundingMetadata,
+        model,
+      },
+      grounded: enableGrounding && hasGroundingMetadata,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function buildMockVisionResult(
+  image: ParsedImagePayload,
+  query?: string,
+  localPrediction?: LocalSmartCamPrediction | null
+): VisionIdentifyResult {
+  const hint = localPrediction?.label && localPrediction.label.toLowerCase() !== 'unknown'
+    ? localPrediction.label
+    : null;
+  const queryLower = (query || '').toLowerCase();
+
+  if (queryLower.includes('plant') || queryLower.includes('leaf')) {
+    return {
+      object_name: 'Monstera Deliciosa (Swiss Cheese Plant)',
+      brand_or_origin: 'Araceae · Tropical Americas',
+      category: 'Botanical Specimen',
+      confidence: 0.92,
+      summary:
+        'This appears to be a Monstera deliciosa, a tropical broadleaf houseplant recognized by its fenestrated foliage. It thrives in bright indirect light with moderate weekly watering.',
+      specifications: [
+        { label: 'Botanical Name', value: 'Monstera deliciosa' },
+        { label: 'Light Requirement', value: 'Bright, indirect sunlight' },
+        { label: 'Watering Cadence', value: 'Every 7–10 days (top 2 in. dry)' },
+        { label: 'Optimal Humidity', value: '50% – 70% RH' },
+      ],
+      grounded: false,
+      model: 'mock-vision-v1',
+    };
+  }
+
+  if (hint) {
+    return {
+      object_name: `${hint} (Verified Inspection)`,
+      brand_or_origin: 'SmartCam Escalation · Offline Mock',
+      category: 'Hardware Component',
+      confidence: 0.89,
+      summary: `Identified ${hint} from the ${Math.round(image.byteLength / 1024)}KB ${image.mimeType === 'image/png' ? 'PNG' : 'JPEG'} frame. Configure GEMINI_API_KEY in .env for live multimodal Gemini Vision and Google Search spec grounding.`,
+      specifications: [
+        { label: 'Detected Class', value: hint },
+        { label: 'Capture Format', value: `${image.mimeType} (${Math.round(image.byteLength / 1024)} KB)` },
+        { label: 'Inference Mode', value: 'Offline Mock Vision (No GEMINI_API_KEY)' },
+        { label: 'Escalation Trigger', value: 'SmartCam confidence below 70%' },
+      ],
+      grounded: false,
+      model: 'mock-vision-v1',
+    };
+  }
+
+  return {
+    object_name: 'ESP32-S3 DevKitC-1 Microcontroller',
+    brand_or_origin: 'Espressif Systems',
+    category: 'Embedded Electronics',
+    confidence: 0.91,
+    summary:
+      'This is an Espressif ESP32-S3 dual-core Wi-Fi and Bluetooth 5 LE development board with USB-C OTG support. Configure GEMINI_API_KEY in your environment for live camera identification of real-world objects.',
+    specifications: [
+      { label: 'MCU Architecture', value: 'Dual-Core Xtensa LX7 @ 240 MHz' },
+      { label: 'Wireless Connectivity', value: '2.4 GHz Wi-Fi (802.11 b/g/n) + BLE 5.0' },
+      { label: 'Operating Voltage', value: '3.3V Logic / 5V USB-C Input' },
+      { label: 'GPIO & Interfaces', value: '45 Programmable GPIOs, SPI, I2C, I2S, UART' },
+      { label: 'Frame Analyzed', value: `${image.mimeType} (${Math.round(image.byteLength / 1024)} KB)` },
+    ],
+    grounded: false,
+    model: 'mock-vision-v1',
+  };
+}
+
+/**
+ * Executes Vision Search identification against Gemini (or offline mock when unconfigured).
+ */
+export async function identifyVisionObject(params: {
+  image: ParsedImagePayload;
+  query?: string;
+  localPrediction?: LocalSmartCamPrediction | null;
+}): Promise<VisionIdentifyResult> {
+  const { image, query, localPrediction } = params;
+  const escalated = shouldEscalateToVisionSearch(localPrediction);
+  const apiKey = process.env.GEMINI_API_KEY;
+  const primaryMode = process.env.PRIMARY_MODEL?.toLowerCase() || '';
+
+  if (!apiKey || primaryMode === 'mock') {
+    const mockResult = buildMockVisionResult(image, query, localPrediction);
+    return {
+      ...mockResult,
+      escalated_from_smartcam: localPrediction ? escalated : false,
+    };
+  }
+
+  const primaryModel = process.env.VISION_MODEL || 'gemini-3-flash';
+  const fallbackModel = process.env.VISION_FALLBACK_MODEL || 'gemini-4-hydrogen';
+  const promptText = buildVisionPrompt(query, localPrediction);
+
+  const modelsToTry = [primaryModel];
+  if (fallbackModel && fallbackModel !== primaryModel) {
+    modelsToTry.push(fallbackModel);
+  }
+  if (!modelsToTry.includes('gemini-2.5-flash')) {
+    modelsToTry.push('gemini-2.5-flash');
+  }
+
+  let lastError: Error | null = null;
+  for (const model of modelsToTry) {
+    try {
+      // Attempt with Google Search Grounding + structured JSON schema first
+      const { result } = await callGeminiVision(model, apiKey, image, promptText, true);
+      return {
+        ...result,
+        escalated_from_smartcam: localPrediction ? escalated : false,
+      };
+    } catch (err: any) {
+      lastError = err;
+      // If combining google_search + responseSchema is rejected by this model variant, retry without grounding tool
+      const msg = String(err?.message || '');
+      if (msg.includes('400') || msg.toLowerCase().includes('tool') || msg.toLowerCase().includes('grounding')) {
+        try {
+          const { result } = await callGeminiVision(model, apiKey, image, promptText, false);
+          return {
+            ...result,
+            escalated_from_smartcam: localPrediction ? escalated : false,
+          };
+        } catch (innerErr: any) {
+          lastError = innerErr;
+        }
+      }
+    }
+  }
+
+  throw lastError || new Error('Vision identification failed.');
+}
+
+/**
+ * Formats a VisionIdentifyResult into a compact text context block for follow-up chat turns.
+ * Contains only extracted text metadata — never raw image data.
+ */
+export function formatVisionContextMessage(result: VisionIdentifyResult): string {
+  const specsText = result.specifications.map((s) => `- ${s.label}: ${s.value}`).join('\n');
+  return `[VISION_SCAN_CONTEXT]
+Object: ${result.object_name}
+Brand/Origin: ${result.brand_or_origin}
+Category: ${result.category}
+Confidence: ${Math.round((result.confidence ?? 0) * 100)}%
+Summary: ${result.summary}
+Specifications:
+${specsText}`;
+}

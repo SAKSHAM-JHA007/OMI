@@ -8,6 +8,7 @@ interface MenuPanelProps {
   onOpenHistory: () => void;
   onOpenMemory: () => void;
   onOpenPasteEmail: () => void;
+  onOpenVisionSearch: () => void;
   onClose: () => void;
 }
 
@@ -17,6 +18,7 @@ export const MenuPanel: React.FC<MenuPanelProps> = ({
   onOpenHistory,
   onOpenMemory,
   onOpenPasteEmail,
+  onOpenVisionSearch,
   onClose,
 }) => {
   return (
@@ -29,6 +31,16 @@ export const MenuPanel: React.FC<MenuPanelProps> = ({
         }}
       >
         ✦ New conversation
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          onOpenVisionSearch();
+          onClose();
+        }}
+      >
+        ◎ OMI Vision Search
       </button>
 
       <button

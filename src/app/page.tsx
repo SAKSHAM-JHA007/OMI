@@ -6,6 +6,7 @@ import { AgentRunStream } from '@/components/AgentRunStream';
 import { MenuPanel } from '@/components/MenuPanel';
 import { PasteEmailModal } from '@/components/PasteEmailModal';
 import { SettingsMemoryModal } from '@/components/SettingsMemoryModal';
+import { SmartCamLens, VisionScanPayload } from '@/components/SmartCamLens';
 import { Citation } from '@/lib/agent/types';
 import { speakText, stopSpeaking } from '@/lib/tts';
 
@@ -28,6 +29,9 @@ export default function HomePage() {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
   const [isMemoryModalOpen, setIsMemoryModalOpen] = useState(false);
+  const [isVisionOpen, setIsVisionOpen] = useState(false);
+  const [visionLaunchOpts, setVisionLaunchOpts] = useState<{ query?: string; autoCapture?: boolean }>({});
+  const [activeVisionContext, setActiveVisionContext] = useState<VisionScanPayload | null>(null);
 
   // Run & Execution state
   const [conversationId, setConversationId] = useState<string>('');
@@ -44,6 +48,7 @@ export default function HomePage() {
   const eventSourceRef = useRef<EventSource | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestedViaVoiceRef = useRef(false);
+  const openedVisionInRunRef = useRef(false);
 
   // Dynamic greeting based on time of day
   const [greeting, setGreeting] = useState('Good evening.');
@@ -130,6 +135,14 @@ export default function HomePage() {
                   : tc
               )
             );
+            if (data.ok && data.data?.action === 'OPEN_CAMERA_LENS') {
+              openedVisionInRunRef.current = true;
+              setVisionLaunchOpts({
+                query: data.data.query || '',
+                autoCapture: Boolean(data.data.autoCapture),
+              });
+              setIsVisionOpen(true);
+            }
             break;
 
           case 'tainted':
@@ -152,8 +165,10 @@ export default function HomePage() {
             setStatusMessage('Completed');
             es.close();
 
-            // Auto-speak if the prompt was spoken via microphone
-            if (requestedViaVoiceRef.current && completedText) {
+            // Auto-speak if the prompt was spoken via microphone (skip if Vision Lens opened and will speak the scan result)
+            const skipSpeakForVision = openedVisionInRunRef.current;
+            openedVisionInRunRef.current = false;
+            if (requestedViaVoiceRef.current && completedText && !skipSpeakForVision) {
               requestedViaVoiceRef.current = false;
               speakText(completedText, {
                 onStart: () => {
@@ -247,6 +262,7 @@ export default function HomePage() {
 
     stopSpeaking();
     setIsSpeaking(false);
+    openedVisionInRunRef.current = false;
     setAssistantText('');
     setToolCalls([]);
     setCitations([]);
@@ -350,17 +366,25 @@ export default function HomePage() {
     recognition.start();
   };
 
-  // Spacebar to talk
+  // Spacebar to talk (disabled while modals/lens are open)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && document.activeElement !== inputRef.current) {
+      if (
+        e.code === 'Space' &&
+        document.activeElement !== inputRef.current &&
+        !isVisionOpen &&
+        !isEmailModalOpen &&
+        !isMemoryModalOpen
+      ) {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         e.preventDefault();
         toggleVoice();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isListening, isRunning]);
+  }, [isListening, isRunning, isVisionOpen, isEmailModalOpen, isMemoryModalOpen]);
 
   const handleNewConversation = () => {
     stopSpeaking();
@@ -369,12 +393,20 @@ export default function HomePage() {
     sessionStorage.removeItem('omi_active_conv_id');
     setCurrentRunId(null);
     setConversationId('');
+    setActiveVisionContext(null);
     setAssistantText('');
     setToolCalls([]);
     setCitations([]);
     setStatusMessage('');
     setVisualState('idle');
     setIsRunning(false);
+  };
+
+  const handleOpenVisionLens = (opts?: { query?: string; autoCapture?: boolean }) => {
+    stopSpeaking();
+    setIsSpeaking(false);
+    setVisionLaunchOpts(opts || {});
+    setIsVisionOpen(true);
   };
 
   const hasRunContent = Boolean(currentRunId || isRunning || assistantText || toolCalls.length > 0);
@@ -407,6 +439,7 @@ export default function HomePage() {
         isOpen={isMenuOpen}
         onClose={() => setIsMenuOpen(false)}
         onNewConversation={handleNewConversation}
+        onOpenVisionSearch={() => handleOpenVisionLens()}
         onOpenPasteEmail={() => setIsEmailModalOpen(true)}
         onOpenHistory={() => alert('Conversations are recorded in your local SQLite DB (omi.db).')}
         onOpenMemory={() => setIsMemoryModalOpen(true)}
@@ -444,6 +477,23 @@ export default function HomePage() {
 
         {/* PROMPT INPUT BAR */}
         <div className="input-wrapper">
+          {activeVisionContext && (
+            <div className="vision-context-pill">
+              <span className="vision-context-dot" />
+              <span>
+                Vision Context: <strong>{activeVisionContext.object_name}</strong>
+              </span>
+              <button
+                type="button"
+                className="vision-context-clear"
+                onClick={() => setActiveVisionContext(null)}
+                aria-label="Clear active vision object context"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <form className="input-box" id="omiForm" onSubmit={handleSubmit}>
             <button
               type="button"
@@ -454,6 +504,17 @@ export default function HomePage() {
               ✉
             </button>
 
+            <button
+              type="button"
+              className="attach vision-lens-trigger"
+              id="visionLensButton"
+              title="OMI Vision Search (Camera Lens)"
+              aria-label="Open OMI Vision Search camera lens"
+              onClick={() => handleOpenVisionLens()}
+            >
+              ◎
+            </button>
+
             <div className="divider" />
 
             <input
@@ -461,7 +522,11 @@ export default function HomePage() {
               id="prompt"
               type="text"
               autoComplete="off"
-              placeholder="Ask OMI anything... (e.g. Compare Fastify and Hono)"
+              placeholder={
+                activeVisionContext
+                  ? `Ask follow-up about ${activeVisionContext.object_name}...`
+                  : 'Ask OMI anything... (e.g. Compare Fastify and Hono)'
+              }
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               disabled={isRunning}
@@ -504,6 +569,36 @@ export default function HomePage() {
       <SettingsMemoryModal
         isOpen={isMemoryModalOpen}
         onClose={() => setIsMemoryModalOpen(false)}
+      />
+
+      <SmartCamLens
+        isOpen={isVisionOpen}
+        onClose={() => setIsVisionOpen(false)}
+        conversationId={conversationId}
+        initialQuery={visionLaunchOpts.query}
+        autoCapture={visionLaunchOpts.autoCapture}
+        onResultIdentified={(scan) => {
+          if (scan.conversationId) {
+            setConversationId(scan.conversationId);
+            sessionStorage.setItem('omi_active_conv_id', scan.conversationId);
+          }
+          setActiveVisionContext(scan);
+        }}
+        onAskFollowUp={(scan) => {
+          if (scan.conversationId) {
+            setConversationId(scan.conversationId);
+            sessionStorage.setItem('omi_active_conv_id', scan.conversationId);
+          }
+          setActiveVisionContext(scan);
+          setIsVisionOpen(false);
+          setTimeout(() => inputRef.current?.focus(), 60);
+        }}
+        onSpeechStateChange={(speaking) => {
+          setIsSpeaking(speaking);
+          if (!isRunning) {
+            setVisualState(speaking ? 'speaking' : 'idle');
+          }
+        }}
       />
     </>
   );

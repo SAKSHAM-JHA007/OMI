@@ -1265,3 +1265,468 @@ body {
   font-weight: 500;
   font-size: 11.5px;
 }
+
+/* ============================================================
+   OMI VISION SEARCH HUD (SmartCamLens)
+   ============================================================ */
+
+.vision-lens-trigger {
+  color: #00e5ff;
+  margin-right: 10px;
+  font-size: 19px;
+}
+
+.vision-lens-trigger:hover {
+  color: #7ef2ff;
+  background: rgba(0, 229, 255, 0.1);
+}
+
+.vision-context-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px 14px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(0, 229, 255, 0.08);
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  color: #c9f6ff;
+  font-size: 12.5px;
+}
+
+.vision-context-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #00e5ff;
+  box-shadow: 0 0 8px rgba(0, 229, 255, 0.85);
+}
+
+.vision-context-clear {
+  background: transparent;
+  border: none;
+  color: #8ab4c4;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.vision-context-clear:hover {
+  color: #ffffff;
+}
+
+.vision-hud-card {
+  width: min(760px, 94vw);
+  max-height: 90vh;
+  background: rgba(11, 14, 19, 0.96);
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  border-radius: 20px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  box-shadow:
+    0 0 0 1px rgba(0, 229, 255, 0.06),
+    0 20px 50px rgba(0, 0, 0, 0.85),
+    0 0 40px rgba(0, 229, 255, 0.08);
+  animation: modalPop 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vision-hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.vision-hud-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vision-hud-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #00e5ff;
+  box-shadow: 0 0 12px rgba(0, 229, 255, 0.9);
+  animation: pulse 2s infinite;
+}
+
+.vision-hud-header h2 {
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.3px;
+  color: #f4f9ff;
+}
+
+.vision-hud-subtitle {
+  font-size: 12px;
+  color: #8391a3;
+  margin-top: 2px;
+}
+
+.vision-hud-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.vision-smartcam-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #9bb1c4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.vision-smartcam-toggle input {
+  accent-color: #00e5ff;
+}
+
+.vision-viewfinder {
+  position: relative;
+  width: 100%;
+  height: clamp(220px, 36vh, 340px);
+  border-radius: 14px;
+  background: #05070a;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vision-media {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Cyan corner brackets (#00E5FF) */
+.vision-bracket {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-color: #00e5ff;
+  border-style: solid;
+  z-index: 3;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(0, 229, 255, 0.7));
+}
+
+.vision-bracket.tl {
+  top: 14px;
+  left: 14px;
+  border-width: 2px 0 0 2px;
+  border-top-left-radius: 4px;
+}
+
+.vision-bracket.tr {
+  top: 14px;
+  right: 14px;
+  border-width: 2px 2px 0 0;
+  border-top-right-radius: 4px;
+}
+
+.vision-bracket.bl {
+  bottom: 14px;
+  left: 14px;
+  border-width: 0 0 2px 2px;
+  border-bottom-left-radius: 4px;
+}
+
+.vision-bracket.br {
+  bottom: 14px;
+  right: 14px;
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 4px;
+}
+
+.vision-reticle {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  border-radius: 50%;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.vision-scan-beam {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #00e5ff, transparent);
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.9);
+  z-index: 4;
+  animation: visionScanSweep 1.6s ease-in-out infinite;
+}
+
+@keyframes visionScanSweep {
+  0%, 100% { top: 18px; opacity: 0.45; }
+  50% { top: calc(100% - 20px); opacity: 1; }
+}
+
+.vision-status-pill {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(6, 10, 16, 0.85);
+  border: 1px solid rgba(0, 229, 255, 0.3);
+  color: #bceeff;
+  font-size: 12px;
+  z-index: 5;
+}
+
+.vision-status-pill.scanning {
+  color: #00e5ff;
+  border-color: rgba(0, 229, 255, 0.6);
+}
+
+.vision-fallback-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: #9ba7b4;
+  font-size: 13.5px;
+  z-index: 2;
+}
+
+.vision-fallback-icon {
+  font-size: 32px;
+  color: #00e5ff;
+  opacity: 0.85;
+}
+
+.vision-upload-btn,
+.vision-capture-btn {
+  background: rgba(0, 229, 255, 0.16);
+  border: 1px solid rgba(0, 229, 255, 0.55);
+  color: #e8fcff;
+  padding: 9px 16px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.vision-upload-btn:hover,
+.vision-capture-btn:hover {
+  background: rgba(0, 229, 255, 0.26);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.25);
+}
+
+.vision-upload-btn:disabled,
+.vision-capture-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vision-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.vision-query-input {
+  flex: 1;
+  min-width: 210px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  color: #f4f7fb;
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.vision-query-input:focus {
+  border-color: rgba(0, 229, 255, 0.5);
+}
+
+.vision-secondary-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cfd8e3;
+  padding: 9px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.vision-secondary-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  color: #ffffff;
+}
+
+.vision-secondary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vision-error-banner {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(255, 91, 108, 0.12);
+  border: 1px solid rgba(255, 91, 108, 0.35);
+  color: #ff9ba5;
+  font-size: 13px;
+}
+
+.vision-spec-card {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(0, 229, 255, 0.22);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: fadeIn 0.25s ease;
+}
+
+.vision-spec-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.vision-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.vision-category-badge,
+.vision-confidence-badge,
+.vision-grounded-badge,
+.vision-escalated-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+.vision-category-badge {
+  background: rgba(0, 229, 255, 0.12);
+  color: #73efff;
+  border: 1px solid rgba(0, 229, 255, 0.32);
+}
+
+.vision-confidence-badge {
+  background: rgba(142, 200, 255, 0.12);
+  color: #a9d5ff;
+  border: 1px solid rgba(142, 200, 255, 0.25);
+}
+
+.vision-grounded-badge {
+  background: rgba(80, 220, 150, 0.12);
+  color: #82eab7;
+  border: 1px solid rgba(80, 220, 150, 0.3);
+}
+
+.vision-escalated-badge {
+  background: rgba(255, 190, 91, 0.12);
+  color: #ffd188;
+  border: 1px solid rgba(255, 190, 91, 0.3);
+}
+
+.vision-object-name {
+  font-size: 18px;
+  font-weight: 500;
+  color: #ffffff;
+  letter-spacing: -0.2px;
+}
+
+.vision-brand-origin {
+  font-size: 13px;
+  color: #8c9aab;
+  margin-top: 2px;
+}
+
+.vision-summary {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #d7e0eb;
+}
+
+.vision-spec-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.vision-spec-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 38%) 1fr;
+  gap: 12px;
+  padding: 9px 12px;
+  font-size: 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.vision-spec-row:last-child {
+  border-bottom: none;
+}
+
+.vision-spec-label {
+  color: #8da2b8;
+  font-weight: 500;
+}
+
+.vision-spec-value {
+  color: #f0f5fa;
+  word-break: break-word;
+}
+
+.vision-spec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding-top: 4px;
+}
+
+.vision-save-error {
+  font-size: 12.5px;
+  color: #ff8e99;
+}
+
+@media (max-width: 640px) {
+  .vision-spec-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+  .vision-hud-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

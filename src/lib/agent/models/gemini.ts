@@ -1,4 +1,5 @@
 import { AgentTool } from '../types';
+import { TOOL_JSON_SCHEMAS } from '../tools';
 import { ModelAdapter, ModelDelta, AgentMessage } from './adapter';
 
 export class GeminiAdapter implements ModelAdapter {
@@ -107,19 +108,18 @@ export class GeminiAdapter implements ModelAdapter {
 
     // Convert tools to Gemini function declarations
     const functionDeclarations = tools.map((t) => {
-      // Basic schema representation
+      const spec = TOOL_JSON_SCHEMAS[t.name] || { properties: {}, required: [] };
+      const properties: Record<string, { type: string; description: string }> = {};
+      for (const [k, v] of Object.entries(spec.properties)) {
+        properties[k] = { type: v.type.toUpperCase(), description: v.description };
+      }
       return {
         name: t.name,
         description: t.description,
         parameters: {
           type: 'OBJECT',
-          properties: t.name === 'web_search'
-            ? { query: { type: 'STRING', description: 'Search keywords' } }
-            : t.name === 'fetch_page'
-            ? { url: { type: 'STRING', description: 'Page URL' } }
-            : t.name === 'write_memory'
-            ? { fact: { type: 'STRING', description: 'Fact to remember' } }
-            : {},
+          properties,
+          ...(spec.required.length > 0 ? { required: spec.required } : {}),
         },
       };
     });

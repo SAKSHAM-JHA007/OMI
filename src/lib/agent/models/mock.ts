@@ -40,6 +40,47 @@ export class MockAdapter implements ModelAdapter {
         return;
       }
 
+      // Check if user is asking to scan/identify an object via camera
+      if (
+        lower.includes('what am i looking at') ||
+        lower.includes('scan this') ||
+        lower.includes('scan object') ||
+        lower.includes('open camera') ||
+        lower.includes('open vision') ||
+        lower.includes('vision lens') ||
+        lower.includes('identify this')
+      ) {
+        yield {
+          type: 'tool_call',
+          id: `call_${Date.now()}`,
+          name: 'scan_object_with_camera',
+          args: { query: lastUserMsg, auto_capture: lower.includes('what am i looking at') },
+        };
+        return;
+      }
+
+      // Check if conversation already has a scanned vision object for contextual follow-up
+      const visionContextMsg = [...messages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && m.content.includes('[VISION_SCAN_CONTEXT]'));
+      if (visionContextMsg) {
+        const objectMatch = visionContextMsg.content.match(/Object:\s*(.+)/);
+        const objectName = objectMatch?.[1]?.trim() || 'the scanned object';
+        const specsSection = visionContextMsg.content.split('Specifications:\n')[1] || '';
+
+        const reply = lower.includes('email') || lower.includes('quote')
+          ? `Here is a draft quote request email for **${objectName}**:\n\nSubject: Request for Quote – ${objectName}\n\nHello,\n\nI would like to request pricing, lead time, and bulk availability for **${objectName}** with the following reference specifications:\n${specsSection}\n\nPlease let me know your current unit pricing and shipping options.\n\nBest regards`
+          : `Regarding **${objectName}** from your Vision Search scan: ${specsSection ? `\n\nKey recorded specifications:\n${specsSection}\n\n` : ''}In comparison with newer revisions, verify firmware/hardware revision parity, power rating tolerances, and interface compatibility before ordering. [Inferred]`;
+
+        for (const word of reply.split(' ')) {
+          if (opts?.signal?.aborted) return;
+          yield { type: 'text', text: word + ' ' };
+          await new Promise((r) => setTimeout(r, 6));
+        }
+        yield { type: 'finish', usage: { tokensIn: 120, tokensOut: 90 } };
+        return;
+      }
+
       // Check if user is asking to remember something
       if (lower.startsWith('remember that') || lower.includes('remember:') || lower.startsWith('from now on')) {
         yield {
@@ -72,6 +113,20 @@ export class MockAdapter implements ModelAdapter {
         };
         return;
       }
+    }
+
+    // If we just opened the camera via scan_object_with_camera
+    const visionToolResult = messages.find((m) => m.role === 'tool' && m.name === 'scan_object_with_camera');
+    if (visionToolResult) {
+      const cameraReply =
+        'OMI Vision Lens is now open. Point your camera at the object or upload an image to inspect its name and technical specifications.';
+      for (const word of cameraReply.split(' ')) {
+        if (opts?.signal?.aborted) return;
+        yield { type: 'text', text: word + ' ' };
+        await new Promise((r) => setTimeout(r, 6));
+      }
+      yield { type: 'finish', usage: { tokensIn: 80, tokensOut: 28 } };
+      return;
     }
 
     // If we have tool results or general conversation, stream a grounded response

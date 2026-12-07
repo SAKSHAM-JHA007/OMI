@@ -2,6 +2,7 @@ import { AgentTool } from '../types';
 import { webSearchTool } from './web_search';
 import { fetchPageTool } from './fetch_page';
 import { readMemoryTool, writeMemoryTool } from './memory';
+import { scanObjectWithCameraTool } from './vision';
 
 // Static compiled-in tool registry per PRD §16
 export const TOOL_REGISTRY: Record<string, AgentTool> = {
@@ -9,6 +10,38 @@ export const TOOL_REGISTRY: Record<string, AgentTool> = {
   fetch_page: fetchPageTool,
   read_memory: readMemoryTool,
   write_memory: writeMemoryTool,
+  scan_object_with_camera: scanObjectWithCameraTool,
+};
+
+export interface ToolJsonSchemaSpec {
+  properties: Record<string, { type: 'string' | 'boolean' | 'number'; description: string }>;
+  required: string[];
+}
+
+export const TOOL_JSON_SCHEMAS: Record<string, ToolJsonSchemaSpec> = {
+  web_search: {
+    properties: { query: { type: 'string', description: 'Search keywords' } },
+    required: ['query'],
+  },
+  fetch_page: {
+    properties: { url: { type: 'string', description: 'Web page URL' } },
+    required: ['url'],
+  },
+  write_memory: {
+    properties: { fact: { type: 'string', description: 'Fact to remember' } },
+    required: ['fact'],
+  },
+  read_memory: {
+    properties: {},
+    required: [],
+  },
+  scan_object_with_camera: {
+    properties: {
+      query: { type: 'string', description: 'Optional question or context about the object being scanned' },
+      auto_capture: { type: 'boolean', description: 'Auto-capture once camera stream is ready' },
+    },
+    required: [],
+  },
 };
 
 export function getAvailableTools(isTainted: boolean): AgentTool[] {
