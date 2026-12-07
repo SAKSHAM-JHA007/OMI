@@ -43,6 +43,8 @@ export class MockAdapter implements ModelAdapter {
       // Check if user is asking to scan/identify an object via camera
       if (
         lower.includes('what am i looking at') ||
+        lower.includes('what is this') ||
+        lower.includes('what are its specs') ||
         lower.includes('scan this') ||
         lower.includes('scan object') ||
         lower.includes('open camera') ||
@@ -53,8 +55,11 @@ export class MockAdapter implements ModelAdapter {
         yield {
           type: 'tool_call',
           id: `call_${Date.now()}`,
-          name: 'scan_object_with_camera',
-          args: { query: lastUserMsg, auto_capture: lower.includes('what am i looking at') },
+          name: 'trigger_omi_vision_search',
+          args: {
+            focus_query: lastUserMsg,
+            auto_capture: lower.includes('what am i looking at') || lower.includes('identify this') || lower.includes('what is this'),
+          },
         };
         return;
       }
@@ -115,8 +120,10 @@ export class MockAdapter implements ModelAdapter {
       }
     }
 
-    // If we just opened the camera via scan_object_with_camera
-    const visionToolResult = messages.find((m) => m.role === 'tool' && m.name === 'scan_object_with_camera');
+    // If we just opened the camera via trigger_omi_vision_search / scan_object_with_camera
+    const visionToolResult = messages.find(
+      (m) => m.role === 'tool' && (m.name === 'trigger_omi_vision_search' || m.name === 'scan_object_with_camera')
+    );
     if (visionToolResult) {
       const cameraReply =
         'OMI Vision Lens is now open. Point your camera at the object or upload an image to inspect its name and technical specifications.';

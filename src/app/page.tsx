@@ -593,6 +593,15 @@ export default function HomePage() {
           setIsVisionOpen(false);
           setTimeout(() => inputRef.current?.focus(), 60);
         }}
+        onTriggerActionPrompt={(promptText, scan) => {
+          if (scan?.conversationId) {
+            setConversationId(scan.conversationId);
+            sessionStorage.setItem('omi_active_conv_id', scan.conversationId);
+          }
+          if (scan) setActiveVisionContext(scan);
+          setIsVisionOpen(false);
+          handleStartTask(promptText);
+        }}
         onSpeechStateChange={(speaking) => {
           setIsSpeaking(speaking);
           if (!isRunning) {

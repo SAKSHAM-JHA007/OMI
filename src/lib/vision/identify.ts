@@ -11,11 +11,13 @@ export interface SpecificationItem {
 
 export interface VisionIdentifyResult {
   object_name: string;
+  manufacturer_or_origin: string;
   brand_or_origin: string;
   category: string;
   confidence: number;
   summary: string;
   specifications: SpecificationItem[];
+  recommended_actions: string[];
   grounded?: boolean;
   escalated_from_smartcam?: boolean;
   model?: string;
@@ -26,6 +28,12 @@ export interface LocalSmartCamPrediction {
   confidence?: number;
 }
 
+export const DEFAULT_RECOMMENDED_ACTIONS = [
+  'Search datasheet',
+  'Draft supplier inquiry email',
+  'Save specs to memory',
+];
+
 export const VisionSpecificationSchema = z.object({
   label: z.string().min(1),
   value: z.string().min(1),
@@ -33,21 +41,23 @@ export const VisionSpecificationSchema = z.object({
 
 export const VisionIdentifyResultSchema = z.object({
   object_name: z.string().min(1),
-  brand_or_origin: z.string().optional().default('Unknown'),
+  manufacturer_or_origin: z.string().optional(),
+  brand_or_origin: z.string().optional(),
   category: z.string().min(1),
   confidence: z.number().min(0).max(1).optional().default(0.85),
   summary: z.string().min(1),
   specifications: z.array(VisionSpecificationSchema).min(1),
+  recommended_actions: z.array(z.string().min(1)).optional(),
 });
 
 /**
- * Exact Gemini responseSchema required by PRD §3.B.
+ * Gemini responseSchema aligned with PRD v1.1 + v2.0.
  */
 export const VISION_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
     object_name: { type: 'STRING' },
-    brand_or_origin: { type: 'STRING' },
+    manufacturer_or_origin: { type: 'STRING' },
     category: { type: 'STRING' },
     confidence: { type: 'NUMBER' },
     summary: { type: 'STRING' },
@@ -62,8 +72,12 @@ export const VISION_RESPONSE_SCHEMA = {
         required: ['label', 'value'],
       },
     },
+    recommended_actions: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+    },
   },
-  required: ['object_name', 'category', 'summary', 'specifications'],
+  required: ['object_name', 'manufacturer_or_origin', 'category', 'confidence', 'summary', 'specifications'],
 } as const;
 
 export interface ParsedImagePayload {
@@ -186,11 +200,12 @@ function buildVisionPrompt(query?: string, localPrediction?: LocalSmartCamPredic
     'Return strict JSON conforming to the response schema.',
     'Requirements:',
     '- object_name: exact name and model (if visible or identifiable).',
-    '- brand_or_origin: manufacturer, brand, or botanical/geographical origin.',
-    '- category: concise category (e.g., Microcontroller, Consumer Electronics, Audio Gear, Botanical, Mechanical Part).',
+    '- manufacturer_or_origin: manufacturer, brand, or botanical/geographical origin.',
+    '- category: concise category (e.g., Microcontroller / IoT Module, Consumer Electronics, Audio Gear, Botanical, Mechanical Part).',
     '- confidence: numeric confidence from 0.0 to 1.0.',
     '- summary: concise 1 to 2 sentence natural spoken summary describing what the object is and its standout specification.',
-    '- specifications: at least 3 to 6 structured key-value technical specifications (label and value, e.g., Model, Dimensions, Power Rating, Interface, Material, Manufacturer). Use Google Search grounding when a specific product model or part number is detected to verify accurate specs.',
+    '- specifications: at least 3 to 6 structured key-value technical specifications (label and value, e.g., Processor, Dimensions, Operating Voltage, Interface, Material). Use Google Search grounding when a specific product model or part number is detected to verify accurate specs.',
+    '- recommended_actions: 2 to 3 concise actionable next steps (e.g., "Search datasheet", "Draft supplier inquiry email", "Save specs to memory").',
   ];
 
   if (localPrediction?.label) {
@@ -267,6 +282,11 @@ async function callGeminiVision(
 
     const parsedJson = JSON.parse(textPart);
     const validated = VisionIdentifyResultSchema.parse(parsedJson);
+    const origin = validated.manufacturer_or_origin || validated.brand_or_origin || 'Unknown';
+    const actions =
+      validated.recommended_actions && validated.recommended_actions.length > 0
+        ? validated.recommended_actions
+        : DEFAULT_RECOMMENDED_ACTIONS;
     const hasGroundingMetadata = Boolean(
       candidate?.groundingMetadata?.webSearchQueries?.length ||
         candidate?.groundingMetadata?.groundingChunks?.length
@@ -274,7 +294,14 @@ async function callGeminiVision(
 
     return {
       result: {
-        ...validated,
+        object_name: validated.object_name,
+        manufacturer_or_origin: origin,
+        brand_or_origin: origin,
+        category: validated.category,
+        confidence: validated.confidence,
+        summary: validated.summary,
+        specifications: validated.specifications,
+        recommended_actions: actions,
         grounded: enableGrounding && hasGroundingMetadata,
         model,
       },
@@ -298,6 +325,7 @@ function buildMockVisionResult(
   if (queryLower.includes('plant') || queryLower.includes('leaf')) {
     return {
       object_name: 'Monstera Deliciosa (Swiss Cheese Plant)',
+      manufacturer_or_origin: 'Araceae · Tropical Americas',
       brand_or_origin: 'Araceae · Tropical Americas',
       category: 'Botanical Specimen',
       confidence: 0.92,
@@ -309,6 +337,7 @@ function buildMockVisionResult(
         { label: 'Watering Cadence', value: 'Every 7–10 days (top 2 in. dry)' },
         { label: 'Optimal Humidity', value: '50% – 70% RH' },
       ],
+      recommended_actions: ['Search care guide', 'Set watering reminder', 'Save specs to memory'],
       grounded: false,
       model: 'mock-vision-v1',
     };
@@ -317,6 +346,7 @@ function buildMockVisionResult(
   if (hint) {
     return {
       object_name: `${hint} (Verified Inspection)`,
+      manufacturer_or_origin: 'SmartCam Escalation · Offline Mock',
       brand_or_origin: 'SmartCam Escalation · Offline Mock',
       category: 'Hardware Component',
       confidence: 0.89,
@@ -327,6 +357,7 @@ function buildMockVisionResult(
         { label: 'Inference Mode', value: 'Offline Mock Vision (No GEMINI_API_KEY)' },
         { label: 'Escalation Trigger', value: 'SmartCam confidence below 70%' },
       ],
+      recommended_actions: DEFAULT_RECOMMENDED_ACTIONS,
       grounded: false,
       model: 'mock-vision-v1',
     };
@@ -334,9 +365,10 @@ function buildMockVisionResult(
 
   return {
     object_name: 'ESP32-S3 DevKitC-1 Microcontroller',
+    manufacturer_or_origin: 'Espressif Systems',
     brand_or_origin: 'Espressif Systems',
-    category: 'Embedded Electronics',
-    confidence: 0.91,
+    category: 'Microcontroller / IoT Module',
+    confidence: 0.94,
     summary:
       'This is an Espressif ESP32-S3 dual-core Wi-Fi and Bluetooth 5 LE development board with USB-C OTG support. Configure GEMINI_API_KEY in your environment for live camera identification of real-world objects.',
     specifications: [
@@ -346,6 +378,7 @@ function buildMockVisionResult(
       { label: 'GPIO & Interfaces', value: '45 Programmable GPIOs, SPI, I2C, I2S, UART' },
       { label: 'Frame Analyzed', value: `${image.mimeType} (${Math.round(image.byteLength / 1024)} KB)` },
     ],
+    recommended_actions: DEFAULT_RECOMMENDED_ACTIONS,
     grounded: false,
     model: 'mock-vision-v1',
   };
@@ -422,7 +455,7 @@ export function formatVisionContextMessage(result: VisionIdentifyResult): string
   const specsText = result.specifications.map((s) => `- ${s.label}: ${s.value}`).join('\n');
   return `[VISION_SCAN_CONTEXT]
 Object: ${result.object_name}
-Brand/Origin: ${result.brand_or_origin}
+Manufacturer/Origin: ${result.manufacturer_or_origin || result.brand_or_origin}
 Category: ${result.category}
 Confidence: ${Math.round((result.confidence ?? 0) * 100)}%
 Summary: ${result.summary}

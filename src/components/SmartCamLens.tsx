@@ -2,6 +2,13 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VisionIdentifyResult } from '@/lib/vision/identify';
+import {
+  SmartCamActionType,
+  SmartCamClassState,
+  SmartCamEdgeClassifier,
+  SmartCamPrediction,
+  extractVisualDescriptorFromRgba,
+} from '@/lib/vision/smartcamClassifier';
 import { speakText, stopSpeaking } from '@/lib/tts';
 
 export interface VisionScanPayload extends VisionIdentifyResult {
@@ -16,10 +23,12 @@ interface SmartCamLensProps {
   autoCapture?: boolean;
   onResultIdentified: (result: VisionScanPayload) => void;
   onAskFollowUp: (result: VisionScanPayload) => void;
+  onTriggerActionPrompt?: (promptText: string, scan?: VisionScanPayload) => void;
   onSpeechStateChange?: (speaking: boolean) => void;
 }
 
-const MAX_CLIENT_BYTES = 3.8 * 1024 * 1024; // Keep comfortable headroom under 4MB server cap
+const MAX_CLIENT_BYTES = 3.8 * 1024 * 1024;
+const ACTION_COOLDOWN_MS = 6000;
 
 export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   isOpen,
@@ -29,13 +38,19 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   autoCapture = false,
   onResultIdentified,
   onAskFollowUp,
+  onTriggerActionPrompt,
   onSpeechStateChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoCapturedRef = useRef(false);
+  const classifierRef = useRef<SmartCamEdgeClassifier>(new SmartCamEdgeClassifier());
+  const liveLoopRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastActionTriggerRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
+  const isEscalatingRef = useRef(false);
 
+  const [mode, setMode] = useState<'vision' | 'smartcam'>('vision');
   const [cameraStatus, setCameraStatus] = useState<'initializing' | 'ready' | 'unavailable'>('initializing');
   const [cameraError, setCameraError] = useState('');
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
@@ -49,7 +64,27 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   const [isSpeakingLocal, setIsSpeakingLocal] = useState(false);
   const [simulateSmartCamEscalation, setSimulateSmartCamEscalation] = useState(false);
 
+  // SmartCam Edge Teachable Workflow state (Define -> Collect -> Train -> Test -> Act)
+  const [smartClasses, setSmartClasses] = useState<SmartCamClassState[]>([]);
+  const [newClassName, setNewClassName] = useState('');
+  const [newClassAction, setNewClassAction] = useState<SmartCamActionType>('speak_alert');
+  const [isTrained, setIsTrained] = useState(false);
+  const [trainStatus, setTrainStatus] = useState('');
+  const [isLiveTesting, setIsLiveTesting] = useState(false);
+  const [autoEscalateUnknown, setAutoEscalateUnknown] = useState(true);
+  const [livePrediction, setLivePrediction] = useState<SmartCamPrediction | null>(null);
+  const [smartCamAlertLog, setSmartCamAlertLog] = useState<string>('');
+
+  const stopLiveLoop = useCallback(() => {
+    if (liveLoopRef.current) {
+      clearInterval(liveLoopRef.current);
+      liveLoopRef.current = null;
+    }
+    setIsLiveTesting(false);
+  }, []);
+
   const stopCameraStream = useCallback(() => {
+    stopLiveLoop();
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -57,7 +92,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-  }, []);
+  }, [stopLiveLoop]);
 
   const startCameraStream = useCallback(async () => {
     stopCameraStream();
@@ -72,7 +107,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
       streamRef.current = stream;
@@ -103,6 +138,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
       setSaveErrorMsg('');
       setCopiedSpecs(false);
       autoCapturedRef.current = false;
+      isEscalatingRef.current = false;
       startCameraStream();
     } else {
       stopCameraStream();
@@ -115,7 +151,6 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     };
   }, [isOpen, initialQuery, startCameraStream, stopCameraStream, onSpeechStateChange]);
 
-  // Escape key closes HUD
   useEffect(() => {
     if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -149,8 +184,41 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     [onSpeechStateChange]
   );
 
+  const captureVideoSnapshot = useCallback((maxDim = 1024): { dataUrl: string; descriptor: number[] } | null => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return null;
+
+    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+    const featW = 64;
+    const featH = 64;
+    const featCanvas = document.createElement('canvas');
+    featCanvas.width = featW;
+    featCanvas.height = featH;
+    const featCtx = featCanvas.getContext('2d');
+    let descriptor: number[] = [];
+    if (featCtx) {
+      featCtx.drawImage(video, 0, 0, featW, featH);
+      const imgData = featCtx.getImageData(0, 0, featW, featH);
+      descriptor = extractVisualDescriptorFromRgba(imgData.data, featW, featH);
+    }
+
+    return { dataUrl, descriptor };
+  }, []);
+
   const analyzeImageDataUrl = useCallback(
-    async (dataUrl: string) => {
+    async (dataUrl: string, localPredictionOverride?: { label?: string; confidence?: number }) => {
       setCapturedPreview(dataUrl);
       setIsAnalyzing(true);
       setAnalyzeError('');
@@ -160,16 +228,18 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
       stopCameraStream();
 
       try {
+        const localPrediction =
+          localPredictionOverride ??
+          (simulateSmartCamEscalation ? { label: 'Unknown Object', confidence: 0.42 } : undefined);
+
         const res = await fetch('/api/vision/identify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            image: dataUrl,
-            query: query.trim() || undefined,
+            imageBase64: dataUrl,
+            userQuery: query.trim() || undefined,
             conversationId: conversationId || undefined,
-            localPrediction: simulateSmartCamEscalation
-              ? { label: 'Unknown Object', confidence: 0.42 }
-              : undefined,
+            localPrediction,
           }),
         });
 
@@ -195,28 +265,14 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   );
 
   const handleCaptureFrame = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0 || isAnalyzing) return;
+    if (isAnalyzing) return;
+    const snap = captureVideoSnapshot(1024);
+    if (!snap) return;
+    analyzeImageDataUrl(snap.dataUrl);
+  }, [isAnalyzing, captureVideoSnapshot, analyzeImageDataUrl]);
 
-    const maxDim = 1280;
-    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
-    const width = Math.round(video.videoWidth * scale);
-    const height = Math.round(video.videoHeight * scale);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(video, 0, 0, width, height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-    analyzeImageDataUrl(dataUrl);
-  }, [isAnalyzing, analyzeImageDataUrl]);
-
-  // Auto-capture once video stream has frames if requested by voice command
   const handleVideoLoadedData = () => {
-    if (autoCapture && !autoCapturedRef.current && !capturedPreview && !isAnalyzing) {
+    if (autoCapture && !autoCapturedRef.current && !capturedPreview && !isAnalyzing && mode === 'vision') {
       autoCapturedRef.current = true;
       setTimeout(() => {
         handleCaptureFrame();
@@ -234,12 +290,10 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           resolve(rawUrl);
           return;
         }
-
-        // Downscale oversized images cleanly on canvas to fit under 4MB limit
         const img = new Image();
         img.onerror = () => reject(new Error('Invalid image file.'));
         img.onload = () => {
-          const maxDim = 1440;
+          const maxDim = 1024;
           const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
           const canvas = document.createElement('canvas');
           canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -250,7 +304,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
             return;
           }
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.84));
+          resolve(canvas.toDataURL('image/jpeg', 0.85));
         };
         img.src = rawUrl;
       };
@@ -278,8 +332,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
 
   const handleCopySpecs = async () => {
     if (!result) return;
+    const origin = result.manufacturer_or_origin || result.brand_or_origin;
     const lines = [
-      `${result.object_name} (${result.brand_or_origin})`,
+      `${result.object_name} (${origin})`,
       `Category: ${result.category} | Confidence: ${Math.round((result.confidence ?? 0) * 100)}%`,
       result.summary,
       '',
@@ -290,12 +345,14 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     setTimeout(() => setCopiedSpecs(false), 2000);
   };
 
-  const handleSaveToMemory = async () => {
-    if (!result || savedMemory === 'saving' || savedMemory === 'saved') return;
+  const handleSaveToMemory = async (scanToSave?: VisionScanPayload) => {
+    const target = scanToSave || result;
+    if (!target || savedMemory === 'saving' || savedMemory === 'saved') return;
     setSavedMemory('saving');
     setSaveErrorMsg('');
 
-    const conciseFact = `Scanned ${result.object_name} (${result.brand_or_origin || result.category}): ${result.summary}`.slice(0, 298);
+    const origin = target.manufacturer_or_origin || target.brand_or_origin || target.category;
+    const conciseFact = `Scanned ${target.object_name} (${origin}): ${target.summary}`.slice(0, 298);
     try {
       const res = await fetch('/api/memory', {
         method: 'POST',
@@ -313,6 +370,22 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     }
   };
 
+  const handleRecommendedAction = (actionLabel: string) => {
+    if (!result) return;
+    const lower = actionLabel.toLowerCase();
+    if (lower.includes('save') && lower.includes('memory')) {
+      handleSaveToMemory(result);
+      return;
+    }
+    stopSpeaking();
+    onSpeechStateChange?.(false);
+    if (onTriggerActionPrompt) {
+      onTriggerActionPrompt(`${actionLabel} for ${result.object_name} (${result.manufacturer_or_origin || result.brand_or_origin})`, result);
+    } else {
+      onAskFollowUp(result);
+    }
+  };
+
   const handleRescan = () => {
     stopSpeaking();
     setIsSpeakingLocal(false);
@@ -321,10 +394,112 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
     setCapturedPreview(null);
     setAnalyzeError('');
     setSavedMemory('idle');
+    isEscalatingRef.current = false;
     startCameraStream();
   };
 
+  // --- SmartCam Edge Workflow Handlers (Define -> Collect -> Train -> Test -> Act) ---
+  const handleAddSmartClass = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClassName.trim()) return;
+    try {
+      classifierRef.current.addClass(newClassName, newClassAction);
+      setSmartClasses(classifierRef.current.listClasses());
+      setNewClassName('');
+      setIsTrained(false);
+      setTrainStatus('');
+    } catch (err: any) {
+      setAnalyzeError(err?.message || 'Could not add class.');
+    }
+  };
+
+  const handleRemoveSmartClass = (classId: string) => {
+    stopLiveLoop();
+    classifierRef.current.removeClass(classId);
+    setSmartClasses(classifierRef.current.listClasses());
+    setIsTrained(false);
+    setLivePrediction(null);
+  };
+
+  const handleCollectSample = (classId: string) => {
+    const snap = captureVideoSnapshot(240);
+    if (!snap || snap.descriptor.length === 0) {
+      setAnalyzeError('Camera feed must be active to collect visual samples.');
+      return;
+    }
+    classifierRef.current.addSample(classId, snap.descriptor, snap.dataUrl);
+    setSmartClasses(classifierRef.current.listClasses());
+    setIsTrained(false);
+    setTrainStatus('');
+  };
+
+  const handleTrainSmartCam = () => {
+    try {
+      const stats = classifierRef.current.train();
+      setIsTrained(true);
+      setTrainStatus(`Trained ${stats.classCount} class${stats.classCount === 1 ? '' : 'es'} · ${stats.sampleCount} samples`);
+      setAnalyzeError('');
+    } catch (err: any) {
+      setAnalyzeError(err?.message || 'Collect at least one sample before training.');
+    }
+  };
+
+  const handleToggleLiveTest = () => {
+    if (isLiveTesting) {
+      stopLiveLoop();
+      return;
+    }
+    if (!classifierRef.current.trained) {
+      setAnalyzeError('Train the SmartCam classifier before starting live detection.');
+      return;
+    }
+
+    setAnalyzeError('');
+    setIsLiveTesting(true);
+
+    liveLoopRef.current = setInterval(() => {
+      const snap = captureVideoSnapshot(320);
+      if (!snap || snap.descriptor.length === 0) return;
+
+      const pred = classifierRef.current.predict(snap.descriptor);
+      setLivePrediction(pred);
+
+      if (pred.escalate && autoEscalateUnknown && !isEscalatingRef.current) {
+        isEscalatingRef.current = true;
+        stopLiveLoop();
+        setSmartCamAlertLog(
+          `Confidence ${Math.round(pred.confidence * 100)}% (<70%) — Escalating "${pred.label}" to Gemini Vision Search...`
+        );
+        setMode('vision');
+        analyzeImageDataUrl(snap.dataUrl, { label: pred.label, confidence: pred.confidence });
+        return;
+      }
+
+      if (!pred.escalate && pred.action && pred.action !== 'log_only') {
+        const now = Date.now();
+        const key = `${pred.classId}:${pred.action}`;
+        if (lastActionTriggerRef.current.key !== key || now - lastActionTriggerRef.current.at > ACTION_COOLDOWN_MS) {
+          lastActionTriggerRef.current = { key, at: now };
+          if (pred.action === 'speak_alert') {
+            const msg = `SmartCam detected ${pred.label} at ${Math.round(pred.confidence * 100)} percent confidence.`;
+            setSmartCamAlertLog(`🔊 Voice Alert: ${msg}`);
+            speakSummary(msg);
+          } else if (pred.action === 'email_alert') {
+            const msg = `Draft a concise notification email reporting SmartCam edge detection of "${pred.label}" (${Math.round(pred.confidence * 100)}% confidence).`;
+            setSmartCamAlertLog(`✉ Email Alert triggered for "${pred.label}"`);
+            stopLiveLoop();
+            if (onTriggerActionPrompt) {
+              onTriggerActionPrompt(msg);
+            }
+          }
+        }
+      }
+    }, 350);
+  };
+
   if (!isOpen) return null;
+
+  const originLabel = result?.manufacturer_or_origin || result?.brand_or_origin;
 
   return (
     <div
@@ -340,20 +515,41 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           <div className="vision-hud-title-group">
             <span className="vision-hud-dot" />
             <div>
-              <h2>OMI Vision Search</h2>
-              <p className="vision-hud-subtitle">Object Identification &amp; Specification Lookup</p>
+              <h2>OMI Vision Lens</h2>
+              <p className="vision-hud-subtitle">Object &amp; Spec Search · Teachable SmartCam Edge</p>
             </div>
           </div>
 
           <div className="vision-hud-header-actions">
-            <label className="vision-smartcam-toggle" title="Simulate SmartCam <70% confidence escalation">
-              <input
-                type="checkbox"
-                checked={simulateSmartCamEscalation}
-                onChange={(e) => setSimulateSmartCamEscalation(e.target.checked)}
-              />
-              <span>SmartCam Escalation</span>
-            </label>
+            <div className="vision-mode-tabs" role="tablist" aria-label="Vision mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'vision'}
+                className={`vision-mode-tab ${mode === 'vision' ? 'active' : ''}`}
+                onClick={() => {
+                  stopLiveLoop();
+                  setMode('vision');
+                }}
+              >
+                Vision Search
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'smartcam'}
+                className={`vision-mode-tab ${mode === 'smartcam' ? 'active' : ''}`}
+                onClick={() => {
+                  setCapturedPreview(null);
+                  setResult(null);
+                  setMode('smartcam');
+                  if (cameraStatus !== 'ready') startCameraStream();
+                }}
+              >
+                SmartCam Edge
+              </button>
+            </div>
+
             <button type="button" className="close-btn" onClick={onClose} aria-label="Close Vision Lens">
               ✕
             </button>
@@ -362,16 +558,15 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
 
         {/* Viewfinder / Captured Frame */}
         <div className="vision-viewfinder">
-          {/* Cyan Corner Brackets (#00E5FF) */}
           <span className="vision-bracket tl" aria-hidden="true" />
           <span className="vision-bracket tr" aria-hidden="true" />
           <span className="vision-bracket bl" aria-hidden="true" />
           <span className="vision-bracket br" aria-hidden="true" />
           <span className="vision-reticle" aria-hidden="true" />
 
-          {isAnalyzing && <div className="vision-scan-beam" aria-hidden="true" />}
+          {(isAnalyzing || isLiveTesting) && <div className="vision-scan-beam" aria-hidden="true" />}
 
-          {capturedPreview ? (
+          {capturedPreview && mode === 'vision' ? (
             <img src={capturedPreview} alt="Captured object frame" className="vision-media" />
           ) : cameraStatus !== 'unavailable' ? (
             <video
@@ -403,54 +598,199 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
           {isAnalyzing && (
             <div className="vision-status-pill scanning">Analyzing visual specifications...</div>
           )}
+
+          {mode === 'smartcam' && isLiveTesting && livePrediction && (
+            <div className={`vision-status-pill ${livePrediction.escalate ? '' : 'scanning'}`}>
+              {livePrediction.label} · {Math.round(livePrediction.confidence * 100)}%
+            </div>
+          )}
         </div>
 
-        {/* Controls Bar */}
-        <div className="vision-controls-row">
-          <input
-            type="text"
-            className="vision-query-input"
-            placeholder="Optional context (e.g. What is the power rating?)"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            disabled={isAnalyzing}
-            aria-label="Optional object context query"
-          />
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/jpeg,image/png"
+          onChange={handleFileChange}
+          style={{ display: 'none' }}
+        />
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png"
-            onChange={handleFileChange}
-            style={{ display: 'none' }}
-          />
+        {/* Mode 1: Vision Search Controls */}
+        {mode === 'vision' && (
+          <div className="vision-controls-row">
+            <input
+              type="text"
+              className="vision-query-input"
+              placeholder="Optional focus query (e.g. Give me its electrical specs)"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              disabled={isAnalyzing}
+              aria-label="Optional object context query"
+            />
 
-          {!capturedPreview && cameraStatus === 'ready' && (
+            <label className="vision-smartcam-toggle" title="Simulate SmartCam <70% confidence escalation">
+              <input
+                type="checkbox"
+                checked={simulateSmartCamEscalation}
+                onChange={(e) => setSimulateSmartCamEscalation(e.target.checked)}
+              />
+              <span>&lt;70% Escalation</span>
+            </label>
+
+            {!capturedPreview && cameraStatus === 'ready' && (
+              <button
+                type="button"
+                className="vision-capture-btn"
+                onClick={handleCaptureFrame}
+                disabled={isAnalyzing}
+              >
+                ◎ Scan Object &amp; Specs
+              </button>
+            )}
+
             <button
               type="button"
-              className="vision-capture-btn"
-              onClick={handleCaptureFrame}
+              className="vision-secondary-btn"
+              onClick={() => fileInputRef.current?.click()}
               disabled={isAnalyzing}
             >
-              ◎ Capture &amp; Identify
+              Upload Image
             </button>
-          )}
 
-          <button
-            type="button"
-            className="vision-secondary-btn"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isAnalyzing}
-          >
-            Upload Image
-          </button>
+            {capturedPreview && !isAnalyzing && (
+              <button type="button" className="vision-secondary-btn" onClick={handleRescan}>
+                ↺ Rescan
+              </button>
+            )}
+          </div>
+        )}
 
-          {capturedPreview && !isAnalyzing && (
-            <button type="button" className="vision-secondary-btn" onClick={handleRescan}>
-              ↺ Rescan
-            </button>
-          )}
-        </div>
+        {/* Mode 2: Teachable Edge Vision (Define -> Collect -> Train -> Test -> Act) */}
+        {mode === 'smartcam' && (
+          <section className="smartcam-panel" aria-label="Teachable SmartCam Edge Workflow">
+            <div className="smartcam-header-row">
+              <span className="smartcam-workflow-label">
+                Define → Collect → Train → Test → Act
+              </span>
+              <label className="vision-smartcam-toggle">
+                <input
+                  type="checkbox"
+                  checked={autoEscalateUnknown}
+                  onChange={(e) => setAutoEscalateUnknown(e.target.checked)}
+                />
+                <span>Auto-escalate &lt;70% to Gemini</span>
+              </label>
+            </div>
+
+            <form className="smartcam-define-row" onSubmit={handleAddSmartClass}>
+              <input
+                type="text"
+                className="vision-query-input"
+                placeholder="Class name (e.g. Helmet, Healthy Plant, Arduino)"
+                value={newClassName}
+                onChange={(e) => setNewClassName(e.target.value)}
+                aria-label="New SmartCam class name"
+              />
+              <select
+                className="smartcam-select"
+                value={newClassAction}
+                onChange={(e) => setNewClassAction(e.target.value as SmartCamActionType)}
+                aria-label="Automated action on detection"
+              >
+                <option value="speak_alert">Action: Speak Alert</option>
+                <option value="email_alert">Action: Draft Email Alert</option>
+                <option value="log_only">Action: Log Only</option>
+              </select>
+              <button type="submit" className="vision-capture-btn">
+                + Define Class
+              </button>
+            </form>
+
+            {smartClasses.length === 0 ? (
+              <p className="smartcam-empty-hint">
+                Define 1 or more classes above, capture webcam samples for each, then train locally in your browser.
+              </p>
+            ) : (
+              <div className="smartcam-classes-grid">
+                {smartClasses.map((cls) => (
+                  <div key={cls.id} className="smartcam-class-card">
+                    <div className="smartcam-class-top">
+                      <div>
+                        <strong>{cls.name}</strong>
+                        <span className="smartcam-class-meta">
+                          {cls.sampleCount} sample{cls.sampleCount === 1 ? '' : 's'} ·{' '}
+                          {cls.action === 'speak_alert'
+                            ? 'Voice Alert'
+                            : cls.action === 'email_alert'
+                            ? 'Email Alert'
+                            : 'Log'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="vision-context-clear"
+                        onClick={() => handleRemoveSmartClass(cls.id)}
+                        aria-label={`Remove class ${cls.name}`}
+                      >
+                        ✕
+                      </button>
+                    </div>
+
+                    <div className="smartcam-class-bottom">
+                      <div className="smartcam-thumbs">
+                        {cls.thumbnails.map((src, i) => (
+                          <img key={i} src={src} alt={`${cls.name} sample ${i + 1}`} className="smartcam-thumb" />
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className="vision-secondary-btn"
+                        onClick={() => handleCollectSample(cls.id)}
+                        disabled={cameraStatus !== 'ready' || isLiveTesting}
+                      >
+                        + Capture Sample
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="smartcam-train-bar">
+              <button
+                type="button"
+                className="vision-secondary-btn"
+                onClick={handleTrainSmartCam}
+                disabled={smartClasses.every((c) => c.sampleCount === 0) || isLiveTesting}
+              >
+                ⚡ Train In-Browser
+              </button>
+
+              <button
+                type="button"
+                className="vision-capture-btn"
+                onClick={handleToggleLiveTest}
+                disabled={!isTrained || cameraStatus !== 'ready'}
+              >
+                {isLiveTesting ? '⏹ Stop Live Test' : '▶ Start Live Test & Act'}
+              </button>
+
+              {trainStatus && <span className="smartcam-train-badge">✓ {trainStatus}</span>}
+            </div>
+
+            {livePrediction && (
+              <div className="smartcam-prediction-bar">
+                <span>
+                  Live Detection: <strong>{livePrediction.label}</strong>
+                </span>
+                <span className="vision-confidence-badge">
+                  {Math.round(livePrediction.confidence * 100)}%
+                </span>
+              </div>
+            )}
+
+            {smartCamAlertLog && <div className="smartcam-alert-log">{smartCamAlertLog}</div>}
+          </section>
+        )}
 
         {analyzeError && (
           <div className="vision-error-banner" role="alert">
@@ -459,7 +799,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
         )}
 
         {/* Spec Overlay Card */}
-        {result && (
+        {result && mode === 'vision' && (
           <section className="vision-spec-card" aria-label="Object Specifications">
             <div className="vision-spec-top">
               <div>
@@ -476,9 +816,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
                   )}
                 </div>
                 <h3 className="vision-object-name">{result.object_name}</h3>
-                {result.brand_or_origin && (
-                  <p className="vision-brand-origin">{result.brand_or_origin}</p>
-                )}
+                {originLabel && <p className="vision-brand-origin">{originLabel}</p>}
               </div>
 
               <button
@@ -514,6 +852,22 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
               ))}
             </div>
 
+            {/* Recommended Actions */}
+            {result.recommended_actions && result.recommended_actions.length > 0 && (
+              <div className="vision-recommended-row">
+                {result.recommended_actions.map((act) => (
+                  <button
+                    key={act}
+                    type="button"
+                    className="vision-recommended-chip"
+                    onClick={() => handleRecommendedAction(act)}
+                  >
+                    ↗ {act}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Action Triggers */}
             <div className="vision-spec-actions">
               <button
@@ -531,7 +885,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
               <button
                 type="button"
                 className="vision-secondary-btn"
-                onClick={handleSaveToMemory}
+                onClick={() => handleSaveToMemory(result)}
                 disabled={savedMemory === 'saving' || savedMemory === 'saved'}
               >
                 {savedMemory === 'saved'

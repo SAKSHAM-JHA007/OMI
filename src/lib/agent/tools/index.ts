@@ -2,7 +2,7 @@ import { AgentTool } from '../types';
 import { webSearchTool } from './web_search';
 import { fetchPageTool } from './fetch_page';
 import { readMemoryTool, writeMemoryTool } from './memory';
-import { scanObjectWithCameraTool } from './vision';
+import { scanObjectWithCameraTool, triggerOmiVisionSearchTool } from './vision';
 
 // Static compiled-in tool registry per PRD §16
 export const TOOL_REGISTRY: Record<string, AgentTool> = {
@@ -10,6 +10,7 @@ export const TOOL_REGISTRY: Record<string, AgentTool> = {
   fetch_page: fetchPageTool,
   read_memory: readMemoryTool,
   write_memory: writeMemoryTool,
+  trigger_omi_vision_search: triggerOmiVisionSearchTool,
   scan_object_with_camera: scanObjectWithCameraTool,
 };
 
@@ -33,6 +34,16 @@ export const TOOL_JSON_SCHEMAS: Record<string, ToolJsonSchemaSpec> = {
   },
   read_memory: {
     properties: {},
+    required: [],
+  },
+  trigger_omi_vision_search: {
+    properties: {
+      focus_query: {
+        type: 'string',
+        description: "Specific question or attribute the user wants checked on the object (e.g., 'model number', 'dimensions', 'battery specs').",
+      },
+      auto_capture: { type: 'boolean', description: 'Auto-capture once camera stream is ready' },
+    },
     required: [],
   },
   scan_object_with_camera: {

@@ -19,7 +19,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 });
     }
 
-    const { image, mimeType, query, conversationId: existingConvId, localPrediction } = body || {};
+    const {
+      imageBase64,
+      image,
+      mimeType,
+      userQuery,
+      query,
+      conversationId: existingConvId,
+      localPrediction,
+    } = body || {};
+
+    const resolvedImage = imageBase64 ?? image;
+    const resolvedQuery = userQuery ?? query;
 
     if (localPrediction && !shouldEscalateToVisionSearch(localPrediction)) {
       return NextResponse.json(
@@ -32,19 +43,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validation = parseAndValidateImagePayload(image, mimeType);
+    const validation = parseAndValidateImagePayload(resolvedImage, mimeType);
     if (!validation.ok) {
       return NextResponse.json({ error: validation.error }, { status: validation.status });
     }
 
-    if (query !== undefined && typeof query !== 'string') {
+    if (resolvedQuery !== undefined && typeof resolvedQuery !== 'string') {
       return NextResponse.json({ error: 'Query must be a string.' }, { status: 400 });
     }
 
     // Ephemeral in-memory analysis: `validation.image` is discarded once this function returns.
     const result = await identifyVisionObject({
       image: validation.image,
-      query: typeof query === 'string' ? query : undefined,
+      query: typeof resolvedQuery === 'string' ? resolvedQuery : undefined,
       localPrediction: localPrediction || null,
     });
 

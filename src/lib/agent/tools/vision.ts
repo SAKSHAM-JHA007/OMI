@@ -1,6 +1,50 @@
 import { z } from 'zod';
 import { AgentTool, ToolExecutionContext, ToolResult } from '../types';
 
+async function openCameraLens(
+  query: string,
+  autoCapture: boolean
+): Promise<ToolResult> {
+  return {
+    ok: true,
+    trust: 'trusted',
+    data: {
+      action: 'OPEN_CAMERA_LENS',
+      query: query.trim(),
+      autoCapture,
+      instruction:
+        'OMI Vision Lens activated on the client HUD. Point the camera at the object or upload an image to identify its specifications.',
+    },
+  };
+}
+
+export const triggerOmiVisionSearchTool: AgentTool = {
+  name: 'trigger_omi_vision_search',
+  description:
+    "Opens OMI's camera viewfinder or captures the current camera frame to identify a physical object and retrieve its technical specifications.",
+  schema: z.object({
+    focus_query: z
+      .string()
+      .max(500)
+      .optional()
+      .describe("Specific question or attribute the user wants checked on the object (e.g., 'model number', 'dimensions', 'battery specs')."),
+    auto_capture: z
+      .boolean()
+      .optional()
+      .describe('Set true to trigger an immediate snapshot once the camera stream is ready'),
+  }),
+  risk: 'read',
+  returnsTrust: 'trusted',
+  timeoutMs: 3000,
+  idempotent: true,
+  async execute(
+    args: { focus_query?: string; auto_capture?: boolean },
+    _ctx: ToolExecutionContext
+  ): Promise<ToolResult> {
+    return openCameraLens(args.focus_query || '', Boolean(args.auto_capture));
+  },
+};
+
 export const scanObjectWithCameraTool: AgentTool = {
   name: 'scan_object_with_camera',
   description:
@@ -24,16 +68,6 @@ export const scanObjectWithCameraTool: AgentTool = {
     args: { query?: string; auto_capture?: boolean },
     _ctx: ToolExecutionContext
   ): Promise<ToolResult> {
-    return {
-      ok: true,
-      trust: 'trusted',
-      data: {
-        action: 'OPEN_CAMERA_LENS',
-        query: args.query?.trim() || '',
-        autoCapture: Boolean(args.auto_capture),
-        instruction:
-          'OMI Vision Lens activated on the client HUD. Point the camera at the object or upload an image to identify its specifications.',
-      },
-    };
+    return openCameraLens(args.query || '', Boolean(args.auto_capture));
   },
 };
