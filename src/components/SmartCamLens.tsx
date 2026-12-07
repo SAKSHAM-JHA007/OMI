@@ -151,6 +151,7 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
       }
       setPermissionState('granted');
       setCameraStatus('ready');
@@ -374,7 +375,10 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
   const handleCaptureFrame = useCallback(() => {
     if (isAnalyzingRef.current) return;
     const snap = captureVideoSnapshot(1024);
-    if (!snap) return;
+    if (!snap) {
+      setAnalyzeError('Camera feed is still warming up. Wait a second or upload an image.');
+      return;
+    }
     lastSceneDescRef.current = snap.descriptor;
     analyzeImageDataUrl(snap.dataUrl, { keepStreamAlive: isLiveNarrating });
   }, [captureVideoSnapshot, analyzeImageDataUrl, isLiveNarrating]);
@@ -746,6 +750,9 @@ export const SmartCamLens: React.FC<SmartCamLensProps> = ({
               autoPlay
               playsInline
               muted
+              onLoadedMetadata={() => {
+                videoRef.current?.play().catch(() => {});
+              }}
               onLoadedData={handleVideoLoadedData}
             />
           ) : (

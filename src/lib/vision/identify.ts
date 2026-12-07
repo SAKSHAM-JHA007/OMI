@@ -483,17 +483,21 @@ export async function identifyVisionObject(params: {
     };
   }
 
-  const primaryModel = process.env.VISION_MODEL || 'gemini-3-flash';
-  const fallbackModel = process.env.VISION_FALLBACK_MODEL || 'gemini-4-hydrogen';
-  const promptText = buildVisionPrompt(query, localPrediction);
+  const preferredPrimary = process.env.PRIMARY_MODEL?.trim();
+  const preferredFallback = process.env.FALLBACK_MODEL?.trim();
+  const candidateModels = [
+    process.env.VISION_MODEL?.trim(),
+    'gemini-3-flash-preview',
+    preferredPrimary && preferredPrimary.toLowerCase().startsWith('gemini-') ? preferredPrimary : undefined,
+    process.env.VISION_FALLBACK_MODEL?.trim(),
+    preferredFallback && preferredFallback.toLowerCase().startsWith('gemini-') ? preferredFallback : undefined,
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-latest',
+  ].filter((m): m is string => Boolean(m));
 
-  const modelsToTry = [primaryModel];
-  if (fallbackModel && fallbackModel !== primaryModel) {
-    modelsToTry.push(fallbackModel);
-  }
-  if (!modelsToTry.includes('gemini-2.5-flash')) {
-    modelsToTry.push('gemini-2.5-flash');
-  }
+  const modelsToTry = Array.from(new Set(candidateModels));
+  const promptText = buildVisionPrompt(query, localPrediction);
 
   let lastError: Error | null = null;
   for (const model of modelsToTry) {
@@ -506,9 +510,15 @@ export async function identifyVisionObject(params: {
       };
     } catch (err: any) {
       lastError = err;
-      // If combining google_search + responseSchema is rejected by this model variant, retry without grounding tool
-      const msg = String(err?.message || '');
-      if (msg.includes('400') || msg.toLowerCase().includes('tool') || msg.toLowerCase().includes('grounding')) {
+      // Retry the same model without Google Search Grounding if grounding is unsupported or hits quota (400/429)
+      const msg = String(err?.message || '').toLowerCase();
+      if (
+        msg.includes('400') ||
+        msg.includes('429') ||
+        msg.includes('tool') ||
+        msg.includes('grounding') ||
+        msg.includes('quota')
+      ) {
         try {
           const { result } = await callGeminiVision(model, apiKey, image, promptText, false);
           return {
