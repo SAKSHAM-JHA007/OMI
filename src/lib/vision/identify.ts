@@ -256,7 +256,7 @@ async function callGeminiVision(
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), 15000);
 
   try {
     const res = await fetch(url, {
@@ -395,6 +395,8 @@ function buildMockVisionResult(image: ParsedImagePayload, query?: string): Visio
   };
 }
 
+let groundingQuotaExhausted = false;
+
 /**
  * Executes Vision Search identification against Gemini (or offline mock when unconfigured).
  */
@@ -420,13 +422,14 @@ export async function identifyVisionObject(params: {
   const preferredFallback = process.env.FALLBACK_MODEL?.trim();
   const candidateModels = [
     process.env.VISION_MODEL?.trim(),
-    'gemini-3-flash-preview',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
     preferredPrimary && preferredPrimary.toLowerCase().startsWith('gemini-') ? preferredPrimary : undefined,
     process.env.VISION_FALLBACK_MODEL?.trim(),
     preferredFallback && preferredFallback.toLowerCase().startsWith('gemini-') ? preferredFallback : undefined,
     'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-flash-latest',
+    'gemini-3-flash-preview',
+    'gemini-3.1-flash-lite',
   ].filter((m): m is string => Boolean(m));
 
   const modelsToTry = Array.from(new Set(candidateModels));
@@ -434,18 +437,24 @@ export async function identifyVisionObject(params: {
 
   let lastError: Error | null = null;
   for (const model of modelsToTry) {
+    const tryGrounding = !groundingQuotaExhausted && process.env.VISION_SEARCH_GROUNDING !== 'false';
     try {
-      const { result } = await callGeminiVision(model, apiKey, image, promptText, true);
+      const { result } = await callGeminiVision(model, apiKey, image, promptText, tryGrounding);
       return result;
     } catch (err: any) {
       lastError = err;
       const msg = String(err?.message || '').toLowerCase();
+      if (tryGrounding && (msg.includes('429') || msg.includes('quota'))) {
+        groundingQuotaExhausted = true;
+      }
       if (
-        msg.includes('400') ||
-        msg.includes('429') ||
-        msg.includes('tool') ||
-        msg.includes('grounding') ||
-        msg.includes('quota')
+        tryGrounding &&
+        (msg.includes('400') ||
+          msg.includes('429') ||
+          msg.includes('503') ||
+          msg.includes('tool') ||
+          msg.includes('grounding') ||
+          msg.includes('quota'))
       ) {
         try {
           const { result } = await callGeminiVision(model, apiKey, image, promptText, false);

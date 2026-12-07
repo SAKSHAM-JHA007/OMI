@@ -28,18 +28,21 @@ export class GeminiAdapter implements ModelAdapter {
   ): AsyncIterable<ModelDelta> {
     const primaryModel = opts?.model || this.modelName;
     const fallbackModel = process.env.FALLBACK_MODEL || 'gemini-3.5-flash';
+    const modelsToTry = Array.from(
+      new Set([primaryModel, fallbackModel, 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite'])
+    );
 
-    try {
-      yield* this.streamFromModel(primaryModel, messages, tools, opts?.signal);
-    } catch (err: any) {
-      // If primary hits quota or rate limit, automatically failover
-      if (primaryModel !== fallbackModel) {
-        console.warn(`Gemini ${primaryModel} error: ${err.message}. Retrying with ${fallbackModel}...`);
-        yield* this.streamFromModel(fallbackModel, messages, tools, opts?.signal);
-      } else {
-        throw err;
+    let lastErr: any;
+    for (const model of modelsToTry) {
+      try {
+        yield* this.streamFromModel(model, messages, tools, opts?.signal);
+        return;
+      } catch (err: any) {
+        lastErr = err;
+        console.warn(`Gemini ${model} error: ${err.message}. Failing over...`);
       }
     }
+    throw lastErr;
   }
 
   private async *streamFromModel(
