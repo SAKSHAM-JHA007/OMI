@@ -2,8 +2,10 @@ import { ModelAdapter } from './adapter';
 import { GeminiAdapter } from './gemini';
 import { OpenAIAdapter } from './openai';
 import { MockAdapter } from './mock';
+import { loadRenderSecretsIfPresent } from '@/lib/vision/serverSecrets';
 
 export function getModelAdapter(): { adapter: ModelAdapter; modelName: string } {
+  loadRenderSecretsIfPresent();
   const deepseekKey = process.env.DEEPSEEK_API_KEY;
   const groqKey = process.env.GROQ_API_KEY;
   const geminiKey = process.env.GEMINI_API_KEY;

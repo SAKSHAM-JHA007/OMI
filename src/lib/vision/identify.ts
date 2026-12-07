@@ -476,9 +476,12 @@ export async function identifyVisionObject(params: {
   const primaryMode = process.env.PRIMARY_MODEL?.toLowerCase() || '';
 
   if (!apiKey || primaryMode === 'mock') {
+    const reason = !apiKey ? 'GEMINI_API_KEY is not set' : 'PRIMARY_MODEL is set to mock';
+    console.warn(`[OMI Vision] Returning mock result because ${reason}.`);
     const mockResult = buildMockVisionResult(image, query, localPrediction);
     return {
       ...mockResult,
+      summary: `${mockResult.summary} (${reason})`,
       escalated_from_smartcam: localPrediction ? escalated : false,
     };
   }

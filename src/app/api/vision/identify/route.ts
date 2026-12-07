@@ -6,9 +6,25 @@ import {
   parseAndValidateImagePayload,
   shouldEscalateToVisionSearch,
 } from '@/lib/vision/identify';
+import { loadRenderSecretsIfPresent } from '@/lib/vision/serverSecrets';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+export async function GET() {
+  loadRenderSecretsIfPresent();
+  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+  const primaryModel = process.env.PRIMARY_MODEL || null;
+  const isMock = !hasGeminiKey || primaryModel?.toLowerCase() === 'mock';
+  return NextResponse.json({
+    ok: true,
+    mode: isMock ? 'mock' : 'live',
+    hasGeminiKey,
+    primaryModel,
+    visionModel: process.env.VISION_MODEL || null,
+    nodeVersion: process.version,
+  });
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -51,6 +67,8 @@ export async function POST(req: NextRequest) {
     if (resolvedQuery !== undefined && typeof resolvedQuery !== 'string') {
       return NextResponse.json({ error: 'Query must be a string.' }, { status: 400 });
     }
+
+    loadRenderSecretsIfPresent();
 
     // Ephemeral in-memory analysis: `validation.image` is discarded once this function returns.
     const result = await identifyVisionObject({
